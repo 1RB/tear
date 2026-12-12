@@ -392,3 +392,21 @@ test("a message listener's late rejection keeps the message's name after the clo
   await r.close();
 });
 
+
+test("a live socket accepts the agents SDK's enriched shape and static Workers methods", async () => {
+  const ws = rig.wsOpen("/ws/workers?name=e");
+  await rig.run();
+  expect(rig.frames(ws)).toEqual(["ws-accept"]);
+
+  rig.wsSend(ws, "hi");
+  await rig.run();
+  expect(JSON.parse(rig.frames(ws).at(-1)!)).toEqual({ echo: "hi", attachment: { probe: "ok" }, tags: ["room"] });
+});
+
+test("a live socket closes with 1011", async () => {
+  const ws = rig.wsOpen("/ws/live?name=e");
+  await rig.run();
+  rig.wsSend(ws, "close-1011");
+  await rig.run();
+  expect(rig.frames(ws).at(-1)).toBe("close:1011:internal");
+});

@@ -32,8 +32,13 @@ export function frameData(body: Body): string | ArrayBuffer {
 }
 
 function validateCloseCode(code: number): void {
-  if (!Number.isInteger(code) || (code !== 1000 && (code < 3000 || code > 4999))) {
-    throw new RangeError(`Invalid WebSocket close code: ${code} (must be 1000 or 3000-4999)`);
+  // RFC 6455: 1000-1014 are protocol codes (1004-1006 and 1015 are reserved and can't be sent);
+  // 1016-2999 are for future protocol versions, and 3000-4999 are for applications.
+  const reserved = code === 1004 || code === 1005 || code === 1006 || code === 1015;
+  const protocol = code >= 1000 && code <= 1014;
+  const application = code >= 3000 && code <= 4999;
+  if (!Number.isInteger(code) || reserved || (!protocol && !application)) {
+    throw new RangeError(`Invalid WebSocket close code: ${code} (must be 1000-1014 or 3000-4999, except 1004-1006 and 1015)`);
   }
 }
 
@@ -83,6 +88,8 @@ export class TearWebSocket extends EventTarget {
   private sink: SocketSink | null = null;
   private readonly pending: (Body | { close: [number, string] })[] = [];
   private localAttachment: unknown = null;
+  /** Tags assigned by a host before hibernation takes over (`Object.assign` in the agents SDK). */
+  private assignedTags: string[] = [];
   /** For the end a Worker holds: `accept()` was called, so incoming frames go to its listeners. */
   accepted = false;
   /**
@@ -112,7 +119,16 @@ export class TearWebSocket extends EventTarget {
   }
 
   get tags(): string[] {
-    return this.hibernatable !== null ? [...this.hibernatable.tags] : [];
+    return this.hibernatable !== null ? [...this.hibernatable.tags] : [...this.assignedTags];
+  }
+
+  /**
+   * A host may enrich the server end with connection fields before it accepts it (`WebSockets` in
+   * the agents SDK does `Object.assign(server, { tags })`). The native socket takes an own property;
+   * this one must stay assignable through the hibernation-aware getter above.
+   */
+  set tags(tags: string[]) {
+    this.assignedTags = [...tags];
   }
 
   /**
@@ -448,6 +464,70 @@ let saved: {
   WebSocketRequestResponsePair: unknown;
   caches: unknown;
 } | null = null;
+let savedSocketPrototype: {
+  close: unknown;
+  serializeAttachment: unknown;
+  deserializeAttachment: unknown;
+} | null = null;
+
+/**
+ * WebSocket methods the Workers API exposes on `WebSocket.prototype`, which a host like the agents
+ * SDK reaches through `WebSocket.prototype.serializeAttachment.call(socket)`. Bun's native socket
+ * has none of them, while `TearWebSocket` implements them on its own prototype: these delegating
+ * wrappers make the static pattern work for a Tear socket without changing a native one.
+ */
+function installSocketPrototype(): void {
+  const proto = WebSocket.prototype as unknown as Record<string, unknown>;
+  if (savedSocketPrototype !== null) return;
+  savedSocketPrototype = {
+    close: proto["close"],
+    serializeAttachment: proto["serializeAttachment"],
+    deserializeAttachment: proto["deserializeAttachment"],
+  };
+  const nativeClose = savedSocketPrototype.close;
+  if (typeof proto["serializeAttachment"] !== "function") {
+    proto["serializeAttachment"] = function serializeAttachment(value: unknown): void {
+      const socket = this as { serializeAttachment?: (value: unknown) => void };
+      const method = socket.serializeAttachment;
+      if (typeof method === "function" && method !== proto["serializeAttachment"]) {
+        method.call(socket, value);
+        return;
+      }
+      throw new TypeError("serializeAttachment is not available on this WebSocket");
+    };
+  }
+  if (typeof proto["deserializeAttachment"] !== "function") {
+    proto["deserializeAttachment"] = function deserializeAttachment(): unknown {
+      const socket = this as { deserializeAttachment?: () => unknown };
+      const method = socket.deserializeAttachment;
+      if (typeof method === "function" && method !== proto["deserializeAttachment"]) {
+        return method.call(socket);
+      }
+      throw new TypeError("deserializeAttachment is not available on this WebSocket");
+    };
+  }
+  if (typeof nativeClose === "function") {
+    proto["close"] = function close(code?: number, reason?: string): void {
+      const socket = this as { close?: (code?: number, reason?: string) => void };
+      const method = socket.close;
+      if (typeof method === "function" && method !== proto["close"]) {
+        method.call(socket, code, reason);
+        return;
+      }
+      Reflect.apply(nativeClose, this, [code, reason]);
+    };
+  }
+}
+
+function uninstallSocketPrototype(): void {
+  if (savedSocketPrototype === null) return;
+  const proto = WebSocket.prototype as unknown as Record<string, unknown>;
+  for (const [key, value] of Object.entries(savedSocketPrototype)) {
+    if (value === undefined) delete proto[key];
+    else proto[key] = value;
+  }
+  savedSocketPrototype = null;
+}
 
 /** Installs `WebSocketPair`, `WebSocketRequestResponsePair`, `caches`, and the platform's `Response`. */
 export function installPlatformGlobals(nowNs: () => bigint = () => 0n): void {
@@ -462,6 +542,7 @@ export function installPlatformGlobals(nowNs: () => bigint = () => 0n): void {
     g["Response"] = PlatformResponse;
     g["WebSocketPair"] = WebSocketPair;
     g["WebSocketRequestResponsePair"] = WebSocketRequestResponsePair;
+    installSocketPrototype();
   }
   // Each trial gets a fresh per-trial CacheStorage bound to its virtual clock.
   g["caches"] = new TearCacheStorage(nowNs);
@@ -469,6 +550,7 @@ export function installPlatformGlobals(nowNs: () => bigint = () => 0n): void {
 
 export function uninstallPlatformGlobals(): void {
   if (installed === 0 || --installed > 0) return;
+  uninstallSocketPrototype();
   const g = globalThis as unknown as Record<string, unknown>;
   g["Response"] = saved!.Response;
   for (const [k, v] of [
