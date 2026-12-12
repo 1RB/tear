@@ -386,12 +386,27 @@ export class Echo {
       const proto = (globalThis as unknown as { WebSocket: { prototype: Record<string, unknown> } }).WebSocket.prototype;
       const serialize = proto["serializeAttachment"];
       const deserialize = proto["deserializeAttachment"];
-      if (typeof serialize !== "function" || typeof deserialize !== "function") throw new Error("Workers WebSocket methods are missing");
+      const close = proto["close"];
+      if (typeof serialize !== "function" || typeof deserialize !== "function" || typeof close !== "function") throw new Error("Workers WebSocket methods are missing");
+      // `agents` defines its own close on the socket and sends through the static method.
+      Object.defineProperty(enriched, "close", {
+        configurable: true,
+        value(code?: number, reason?: string) {
+          (close as (this: unknown, code?: number, reason?: string) => void).call(enriched, code, reason);
+        },
+      });
       (serialize as (this: unknown, value: unknown) => void).call(enriched, { probe: "ok" });
       const attachment = (deserialize as (this: unknown) => unknown).call(enriched);
+      const tags = enriched["tags"] as string[];
+      tags.push("added");
+      const sameTags = enriched["tags"] === tags;
       enriched.addEventListener("message", (ev) => {
         const msg = (ev as MessageEvent).data as string;
-        server.send(JSON.stringify({ echo: msg, attachment, tags: enriched["tags"] }));
+        if (msg === "close-1011") {
+          enriched.close(1011, "internal");
+          return;
+        }
+        server.send(JSON.stringify({ echo: msg, attachment, tags: enriched["tags"], sameTags }));
       });
       return new (Response as unknown as new (b: null, i: unknown) => Response)(null, { status: 101, webSocket: client });
     }

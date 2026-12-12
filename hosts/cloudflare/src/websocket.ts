@@ -31,14 +31,12 @@ export function frameData(body: Body): string | ArrayBuffer {
   return bytesOf(body).slice().buffer;
 }
 
-function validateCloseCode(code: number): void {
-  // RFC 6455: 1000-1014 are protocol codes (1004-1006 and 1015 are reserved and can't be sent);
-  // 1016-2999 are for future protocol versions, and 3000-4999 are for applications.
+export function validateCloseCode(code: number): void {
+  // workerd's default: the whole 1000-4999 range except the reserved 1004-1006 and 1015.
+  // That deliberately includes 1016-2999, which RFC 6455 leaves for future protocol versions.
   const reserved = code === 1004 || code === 1005 || code === 1006 || code === 1015;
-  const protocol = code >= 1000 && code <= 1014;
-  const application = code >= 3000 && code <= 4999;
-  if (!Number.isInteger(code) || reserved || (!protocol && !application)) {
-    throw new RangeError(`Invalid WebSocket close code: ${code} (must be 1000-1014 or 3000-4999, except 1004-1006 and 1015)`);
+  if (!Number.isInteger(code) || code < 1000 || code > 4999 || reserved) {
+    throw new RangeError(`Invalid WebSocket close code: ${code} (must be 1000-4999, except 1004-1006 and 1015)`);
   }
 }
 
@@ -119,7 +117,8 @@ export class TearWebSocket extends EventTarget {
   }
 
   get tags(): string[] {
-    return this.hibernatable !== null ? [...this.hibernatable.tags] : [...this.assignedTags];
+    // A live socket carries tags as an ordinary property, like workerd: keep the array identity.
+    return this.hibernatable !== null ? [...this.hibernatable.tags] : this.assignedTags;
   }
 
   /**
@@ -128,7 +127,7 @@ export class TearWebSocket extends EventTarget {
    * this one must stay assignable through the hibernation-aware getter above.
    */
   set tags(tags: string[]) {
-    this.assignedTags = [...tags];
+    this.assignedTags = tags;
   }
 
   /**
@@ -487,10 +486,8 @@ function installSocketPrototype(): void {
   const nativeClose = savedSocketPrototype.close;
   if (typeof proto["serializeAttachment"] !== "function") {
     proto["serializeAttachment"] = function serializeAttachment(value: unknown): void {
-      const socket = this as { serializeAttachment?: (value: unknown) => void };
-      const method = socket.serializeAttachment;
-      if (typeof method === "function" && method !== proto["serializeAttachment"]) {
-        method.call(socket, value);
+      if (this instanceof TearWebSocket) {
+        Reflect.apply(TearWebSocket.prototype.serializeAttachment, this, [value]);
         return;
       }
       throw new TypeError("serializeAttachment is not available on this WebSocket");
@@ -498,20 +495,18 @@ function installSocketPrototype(): void {
   }
   if (typeof proto["deserializeAttachment"] !== "function") {
     proto["deserializeAttachment"] = function deserializeAttachment(): unknown {
-      const socket = this as { deserializeAttachment?: () => unknown };
-      const method = socket.deserializeAttachment;
-      if (typeof method === "function" && method !== proto["deserializeAttachment"]) {
-        return method.call(socket);
+      if (this instanceof TearWebSocket) {
+        return Reflect.apply(TearWebSocket.prototype.deserializeAttachment, this, []);
       }
       throw new TypeError("deserializeAttachment is not available on this WebSocket");
     };
   }
   if (typeof nativeClose === "function") {
     proto["close"] = function close(code?: number, reason?: string): void {
-      const socket = this as { close?: (code?: number, reason?: string) => void };
-      const method = socket.close;
-      if (typeof method === "function" && method !== proto["close"]) {
-        method.call(socket, code, reason);
+      // `agents` puts its own `close` on the socket, which calls this method. Calling `this.close`
+      // here would find that override and recurse; dispatch to the base implementation instead.
+      if (this instanceof TearWebSocket) {
+        Reflect.apply(TearWebSocket.prototype.close, this, [code, reason]);
         return;
       }
       Reflect.apply(nativeClose, this, [code, reason]);

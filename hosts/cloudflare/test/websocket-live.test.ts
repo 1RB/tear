@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { addressed } from "@tear/host/effect";
 import type { Schedule, ScheduleLog } from "@tear/host/system";
+import { validateCloseCode } from "../src/websocket.ts";
 import { log } from "./fixtures/log.ts";
 import { MS, Rig, T0, fixtureHost } from "./helpers.ts";
 
@@ -400,13 +401,22 @@ test("a live socket accepts the agents SDK's enriched shape and static Workers m
 
   rig.wsSend(ws, "hi");
   await rig.run();
-  expect(JSON.parse(rig.frames(ws).at(-1)!)).toEqual({ echo: "hi", attachment: { probe: "ok" }, tags: ["room"] });
+  expect(JSON.parse(rig.frames(ws).at(-1)!)).toEqual({ echo: "hi", attachment: { probe: "ok" }, tags: ["room", "added"], sameTags: true });
 });
 
-test("a live socket closes with 1011", async () => {
-  const ws = rig.wsOpen("/ws/live?name=e");
+test("a live socket closes once with 1011 through an SDK-style close override", async () => {
+  const ws = rig.wsOpen("/ws/workers?name=e");
   await rig.run();
   rig.wsSend(ws, "close-1011");
   await rig.run();
-  expect(rig.frames(ws).at(-1)).toBe("close:1011:internal");
+  expect(rig.frames(ws)).toEqual(["ws-accept", "close:1011:internal"]);
+});
+
+test("close codes match workerd's range", () => {
+  for (const code of [1000, 1001, 1003, 1007, 1011, 1014, 1016, 2999, 3000, 4999]) {
+    expect(() => validateCloseCode(code)).not.toThrow();
+  }
+  for (const code of [999, 1004, 1005, 1006, 1015, 5000, 1000.5]) {
+    expect(() => validateCloseCode(code)).toThrow(RangeError);
+  }
 });
