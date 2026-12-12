@@ -633,6 +633,17 @@ async fn eval_candidate(
             effective_tape: res.effective_tape,
         },
         Some(fk) => {
+            // A candidate whose recorded schedule no longer fits did not reproduce the
+            // target failure; it is not a second bug to harvest.
+            if matches!(
+                &fk,
+                GuidedFailureKind::Error { phase, message, .. }
+                if crate::tape_walk::is_stale_token(phase, message)
+            ) {
+                return CandidateOutcome::NonFailing {
+                    effective_tape: res.effective_tape,
+                };
+            }
             // The candidate's primary identity only. Rewriting it to a target that is
             // merely also present would claim an origin the replayed token does not have.
             CandidateOutcome::Failed {

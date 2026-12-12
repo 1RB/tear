@@ -4,7 +4,7 @@ use crate::guided::trial::Session;
 use crate::guided::types::{GuidedConfig, GuidedFailureKind, GuidedStep, StepFailure};
 use crate::run::{HostError, Need, Port};
 use crate::tape::{encode_token, StatefulHeader, StatefulTape, StepFrame, Tape};
-use crate::tape_walk::{draw_choice_at, stale_choice, TraceStep};
+use crate::tape_walk::{draw_choice_at, stale_choice, stale_schedule, TraceStep};
 use crate::test::{action_tag, failure_info, Choice, TestInfo};
 use serde_json::Value;
 use std::future::Future;
@@ -513,6 +513,14 @@ async fn run_stepper(mut port: Port, ctrl: CtrlExchange, cfg: &GuidedConfig<'_>,
                     events.extend(e.events.clone());
                     session.note_log(&mut step_frame, e.log.take());
                     failure = masking.classify("check", "check", Some(index), e);
+                }
+            }
+        }
+        // Labelled deviations only: index-addressed decisions keep today's semantics.
+        if failure.is_none() && !masking.masked_clean {
+            if let Some(recorded_frame) = &frame {
+                if let Some(message) = stale_schedule(recorded_frame, &session.step_logs(), index) {
+                    failure = Some(masking.error("choices", Some(index), message));
                 }
             }
         }

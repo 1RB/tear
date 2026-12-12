@@ -9,9 +9,13 @@ use serde_json::{json, Value};
 use single::{choice, mismatch, runtime_log, Did, FakeApp};
 use tear_mbt_core::run::{HostCaps, HostError, Idle, Opened};
 use tear_mbt_core::schedule::ScheduleStrategy;
-use tear_mbt_core::tape::{decode_token, Tape};
+use tear_mbt_core::tape::{decode_token, StatefulTape, StepFrame, StepPhase, Tape, HOST_STREAM};
 use tear_mbt_core::test::{ChoiceWire, FailureWire, OpenCall, TestInfo};
-use tear_mbt_core::{replay_guided, run_guided, GuidedConfig};
+use tear_mbt_core::{
+    encode_token, is_stale_token, replay_guided, run_guided, GuidedConfig, GuidedFailureKind,
+    ReplayDecision,
+};
+use tear_pbt_core::{ChoiceAtom, PlainTape};
 use tear_protocol::{Schedule, StepScheduler, StepSchedulerOptions, Task};
 
 #[derive(Default)]
@@ -491,4 +495,152 @@ fn a_host_without_a_scheduler_is_never_sent_one() {
     );
     assert!(report.is_ok(), "{:?}", report.failure);
     assert_eq!(host.0.schedules_seen, 0);
+}
+
+fn labelled_deviation(at: u32, pick: u32, among: &[&str], nth: u32) -> ReplayDecision {
+    ReplayDecision {
+        at,
+        pick,
+        among: Some(among.iter().map(|s| (*s).to_owned()).collect()),
+        nth: Some(nth),
+    }
+}
+
+fn token_with_deviation(decision: ReplayDecision) -> String {
+    let mut frame = StepFrame::new(
+        StepPhase::Fuzz,
+        ChoiceAtom::new(0, 1, 0),
+        PlainTape::default(),
+        Vec::new(),
+    );
+    frame.set_stream(HOST_STREAM, vec![decision]);
+    encode_token(
+        1,
+        &Tape::Stateful(StatefulTape {
+            header: Default::default(),
+            steps: vec![frame],
+        }),
+    )
+}
+
+fn assert_stale(report: &tear_mbt_core::GuidedReport) {
+    let failure = report
+        .failure
+        .as_ref()
+        .expect("an unmatched recorded deviation must not pass cleanly");
+    assert_eq!(failure.origin.operator, "error:choices", "{failure:?}");
+    assert_eq!(failure.step, Some(0));
+    match &failure.kind {
+        GuidedFailureKind::Error { phase, message, .. } => {
+            assert!(is_stale_token(phase, message), "{message}");
+        }
+        other => panic!("expected a stale-token error, got {other:?}"),
+    }
+}
+
+/// Catches: replay reporting a pass when the recorded deviation's occurrence never happens
+/// on this host, because its scheduler quietly ran the default order instead.
+#[test]
+fn a_recorded_deviation_at_an_occurrence_the_host_never_reaches_is_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "poison"], 2));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert_stale(&report);
+}
+
+/// The matching control for the occurrence test above: the same host and token shape at the
+/// occurrence it does reach still reproduces the planted failure.
+#[test]
+fn a_matching_recorded_deviation_still_reproduces_its_failure() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "poison"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    let failure = report.failure.expect("the poison task runs");
+    assert_eq!(failure.origin.operator, "assert:poison-ran:variant:poison");
+    assert!(!matches!(
+        &failure.kind,
+        GuidedFailureKind::Error { phase, message, .. } if is_stale_token(phase, message)
+    ));
+}
+
+/// Catches: a renamed task label silently dropping the recorded deviation on replay.
+#[test]
+fn a_recorded_deviation_whose_label_was_renamed_is_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "rebate"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert_stale(&report);
+}
+
+/// A host that presents an audit pair before the race pair its token recorded first.
+#[derive(Default)]
+struct AuditFirst {
+    closed: bool,
+}
+
+impl FakeApp for AuditFirst {
+    fn test(&self) -> TestInfo {
+        TestInfo {
+            id: "audit".to_owned(),
+            description: None,
+            max_steps: Some(3),
+            bug: None,
+            services: None,
+            hosts: vec!["app".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn caps(&self) -> HostCaps {
+        HostCaps { schedules: true }
+    }
+
+    fn choices(&mut self, _now_ns: u64, _calls: &[OpenCall]) -> Result<Vec<ChoiceWire>, HostError> {
+        Ok(vec![choice(json!({ "kind": "work" }))])
+    }
+
+    fn act(&mut self, _action: &Value, schedule: Option<&Schedule>) -> Result<Did, HostError> {
+        let mut sched = StepScheduler::new(StepSchedulerOptions::default());
+        sched.begin(schedule.cloned());
+        let audit = [
+            Task::new("1").labeled("audit-a"),
+            Task::new("2").labeled("audit-b"),
+        ];
+        sched.pick(&audit);
+        let race = [
+            Task::new("1").labeled("charge"),
+            Task::new("2").labeled("cashback"),
+        ];
+        let pick = sched.pick(&race);
+        Ok(Did {
+            result: json!({ "ran": race[pick].label.clone().unwrap() }),
+            log: Some(sched.log()),
+            ..Did::default()
+        })
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+    }
+}
+
+/// Catches: the same labelled race reached at a different choice point position in the step
+/// passing as if the recorded interleaving had happened.
+#[test]
+fn a_recorded_deviation_reached_at_a_later_choice_point_is_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["charge", "cashback"], 1));
+    let mut host = single::Adapter::new(AuditFirst::default());
+    let report = replay_guided(
+        &mut host,
+        &token,
+        &GuidedConfig::new()
+            .with_test("audit")
+            .with_seed(1)
+            .with_runs(1)
+            .with_bug(None),
+    )
+    .expect("a token");
+    assert_stale(&report);
 }

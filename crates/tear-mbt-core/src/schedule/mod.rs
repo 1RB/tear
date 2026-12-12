@@ -123,6 +123,55 @@ pub fn decisions_from_log(log: &ScheduleLog) -> Vec<ReplayDecision> {
         .collect()
 }
 
+/// One labelled deviation as a comparable key: its choice point, its occurrence of the
+/// runnable set, that set as a multiset, and the task it ran (by name, counting duplicate
+/// names before it in `among`).
+type LabelledKey = (u32, u32, Vec<String>, String, usize);
+
+fn labelled_key(d: &ReplayDecision) -> Option<LabelledKey> {
+    let among = d.among.as_ref()?;
+    let nth = d.nth?;
+    let pick = d.pick as usize;
+    let target = among.get(pick)?.clone();
+    let dup = among[..pick]
+        .iter()
+        .filter(|n| n.as_str() == target.as_str())
+        .count();
+    let mut set = among.clone();
+    set.sort();
+    Some((d.at, nth, set, target, dup))
+}
+
+/// The first recorded decision addressed by label that `applied` did not make, if any.
+///
+/// A recorded decision matches only an applied one at the same choice point and occurrence,
+/// over the same runnable names, running the same named task. Index-addressed recorded
+/// decisions are not checked here.
+pub(crate) fn unmatched_labelled<'a>(
+    recorded: &'a [ReplayDecision],
+    applied: &ScheduleLog,
+) -> Option<&'a ReplayDecision> {
+    let mut keys: Vec<Option<LabelledKey>> = decisions_from_log(applied)
+        .iter()
+        .map(labelled_key)
+        .collect();
+    recorded.iter().find(|d| {
+        if d.among.is_none() {
+            return false;
+        }
+        let Some(key) = labelled_key(d) else {
+            return true;
+        };
+        match keys.iter().position(|k| k.as_ref() == Some(&key)) {
+            Some(i) => {
+                keys[i] = None;
+                false
+            }
+            None => true,
+        }
+    })
+}
+
 /// Adds one request's log to a step's log: its task ids are prefixed with `ordinal`, so
 /// requests that address different tasks under the same ids stay apart, and the deviations keep
 /// their place in the step.
