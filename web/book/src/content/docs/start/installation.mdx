@@ -269,7 +269,7 @@ Ways forward, depending on how much determinism you need:
 tear doctor
 ```
 
-`tear doctor` reports your OS and architecture and which of the toolchains tear uses are on your `PATH`: `cargo` and `rustc` (Rust hosts and property tests), `bun` (TypeScript tests, hosts, systems and property tests; `TEAR_BUN` overrides it), and, optionally, `node` (`js({ engine: "node" })` hosts in systems; `TEAR_NODE` overrides it), `swift` (Swift hosts and `TearPBT`), `java` (Kotlin hosts), `adb` (Android Emulator/devices), `simctl` (iOS Simulator on macOS), and `ffmpeg` (`tear view --video`; `TEAR_FFMPEG` overrides it). A machine with everything installed prints lines like these:
+`tear doctor` reports your OS and architecture and which of the toolchains tear uses its probes can find, on your `PATH` or through a `TEAR_*` override: `cargo` and `rustc` (Rust hosts and property tests), `bun` (TypeScript tests, hosts, systems and property tests; `TEAR_BUN` overrides it), and, optionally, `node` (`js({ engine: "node" })` hosts in systems; `TEAR_NODE` overrides it), `swift` (Swift hosts and `TearPBT`), `java` (Kotlin hosts; `TEAR_JAVA` overrides it), `adb` (Android Emulator/devices; `TEAR_ADB` overrides it), `simctl` (iOS Simulator on macOS; `TEAR_XCRUN` overrides it), and `ffmpeg` (`tear view --video`; `TEAR_FFMPEG` overrides it). A machine with everything installed prints lines like these:
 
 ```text
 PASS tear doctor
@@ -293,7 +293,7 @@ PASS tear doctor
     Video export: tool found
 ```
 
-A missing toolchain is listed as `not found`, with what it's for, and never fails the check: install only what the parts you use need. The `Layers:` summary checks only whether each layer's required executables were found on `PATH` (it does not verify runtime version floors, Chromium, or mobile devices). `tear doctor` exits with `0` on Linux, macOS and Windows, and with `2` on any other OS, where tear is untested. `tear doctor --json` reports the same as one JSON document, with a `toolchains` entry per tool and a `layers` entry per layer (`label`, `ready`, `missing`).
+A missing toolchain is listed as `not found`, with what it's for, and never fails the check: install only what the parts you use need. The `Layers:` summary checks only whether doctor's toolchain probes found each layer's required executables (on `PATH` or through the `TEAR_*` overrides; it does not verify runtime version floors, Chromium, or mobile devices). `tear doctor` exits with `0` on Linux, macOS and Windows, and with `2` on any other OS, where tear is untested. `tear doctor --json` reports the same as one JSON document, with a `toolchains` entry per tool and a `layers` entry per layer (`label`, `ready`, `missing`).
 
 ## Next
 

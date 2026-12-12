@@ -495,7 +495,7 @@ PASS tear doctor
     Video export: tool found
 ```
 
-With `--json`: `operation: "doctor"`, `os`, `arch`, `supported`, `toolchains` with one entry per tool (`found`, `version`, `command`, `optional`, `role`), and `layers` with one entry per layer (`label`, `ready`, `missing`). A `tool found` / `tools found` (`ready: true`) entry checks only that the required executables were found on `PATH`; it does not verify runtime version floors (such as Node 26+ or Swift platform/version requirements), Chromium, or mobile devices.
+With `--json`: `operation: "doctor"`, `os`, `arch`, `supported`, `toolchains` with one entry per tool (`found`, `version`, `command`, `optional`, `role`), and `layers` with one entry per layer (`label`, `ready`, `missing`). A `tool found` / `tools found` (`ready: true`) entry checks only that doctor's toolchain probes found the required executables (on `PATH` or through the `TEAR_*` overrides); it does not verify runtime version floors (such as Node 26+ or Swift platform/version requirements), Chromium, or mobile devices.
 
 ## tear init
 
