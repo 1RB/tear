@@ -964,14 +964,9 @@ async fn candidate(
             effective_tape: out.tape,
         },
         Some(k) => {
-            let origins = k.origins(&rc.test_id);
-            let origin = if origins.contains(target) {
-                target.clone()
-            } else {
-                origins[0].clone()
-            };
+            // The candidate's primary identity only, as in guided shrinking.
             CandidateOutcome::Failed {
-                origin,
+                origin: k.origin(&rc.test_id),
                 effective_tape: out.tape,
                 value: (k, out.steps),
             }
@@ -1823,7 +1818,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shrink_candidate_keeps_a_target_that_is_one_of_its_origins() {
+    fn a_shrink_candidate_reports_its_primary_identity_not_a_target_it_also_contains() {
         let sys = SystemConfig::new([("app", vec!["app"])], Vec::<String>::new());
         let rc = SystemRunConfig {
             runs: 1,
@@ -1854,9 +1849,10 @@ mod tests {
         match out {
             CandidateOutcome::Failed { origin, .. } => {
                 assert_eq!(
-                    origin, target,
-                    "the candidate's second identity is still the target"
+                    origin.operator, "assert:late@/early",
+                    "the candidate's primary identity, not the /late target it also contains"
                 );
+                assert_ne!(origin, target);
             }
             CandidateOutcome::NonFailing { .. } => panic!("the candidate fails"),
         }
