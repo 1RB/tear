@@ -15,7 +15,10 @@ js({ engine: \"node\" }) hosts; swift runs Swift hosts and TearPBT; ffmpeg lets 
 --video; java runs Kotlin/JVM hosts; adb is the tool you drive Android devices and emulators
 with (its `adb reverse` is the device's way back to tear's listener); simctl is the tool you
 drive iOS simulators with (macOS only, via xcrun simctl). tear itself invokes neither adb nor
-simctl; it reports whether they are there. Also summarizes per-layer tool availability (whether each layer's required executables were found on PATH; runtime version floors and browser/mobile devices are not checked). A missing toolchain is reported, never a failure.
+simctl; it reports whether they are there. Also summarizes per-layer tool availability: whether
+doctor's probes found each layer's required executables, on PATH or through the TEAR_* overrides
+(runtime version floors and browser/mobile devices are not checked). A missing toolchain is
+reported, never a failure.
 
 USAGE:
   tear doctor [--json] [--out FILE]

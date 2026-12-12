@@ -13,6 +13,9 @@ fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     println!("cargo:rerun-if-changed={}", c_dir.display());
+    // The macOS helper builds compile with the deployment target, so a change to it must
+    // rebuild them instead of reusing the cached artifacts.
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     emit_rerun_tree(&c_dir);
 
     match target_os.as_str() {
