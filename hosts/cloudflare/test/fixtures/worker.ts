@@ -77,6 +77,10 @@ async function route(url: URL, req: Request, env: Env, ctx: Ctx): Promise<Respon
       const mode = q.get("async");
       return ns.get(ns.idFromName(q.get("name") ?? "e")).fetch(`http://do.internal/ws${mode === null ? "" : `?async=${mode}`}`, { headers: req.headers });
     }
+    case "/ws/workers": {
+      const ns = env.LIVE;
+      return ns.get(ns.idFromName(q.get("name") ?? "e")).fetch("http://do.internal/ws/workers", { headers: req.headers });
+    }
   }
   return null;
 }
@@ -371,6 +375,41 @@ export class Echo {
 
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
+    if (url.pathname === "/ws/workers") {
+      // The shape the agents SDK builds: a pair end enriched before it accepts, then Workers'
+      // static WebSocket methods called on it through `WebSocket.prototype`.
+      const pair = new (globalThis as unknown as { WebSocketPair: new () => [unknown, LiveWebSocket] }).WebSocketPair();
+      const [client, server] = [pair[0], pair[1]];
+      const enriched = server as LiveWebSocket & Record<string, unknown>;
+      Object.assign(enriched, { id: "live", uri: "http://do.internal/ws/workers", tags: ["room"], state: null, setState: () => undefined });
+      enriched.accept();
+      const proto = (globalThis as unknown as { WebSocket: { prototype: Record<string, unknown> } }).WebSocket.prototype;
+      const serialize = proto["serializeAttachment"];
+      const deserialize = proto["deserializeAttachment"];
+      const close = proto["close"];
+      if (typeof serialize !== "function" || typeof deserialize !== "function" || typeof close !== "function") throw new Error("Workers WebSocket methods are missing");
+      // `agents` defines its own close on the socket and sends through the static method.
+      Object.defineProperty(enriched, "close", {
+        configurable: true,
+        value(code?: number, reason?: string) {
+          (close as (this: unknown, code?: number, reason?: string) => void).call(enriched, code, reason);
+        },
+      });
+      (serialize as (this: unknown, value: unknown) => void).call(enriched, { probe: "ok" });
+      const attachment = (deserialize as (this: unknown) => unknown).call(enriched);
+      const tags = enriched["tags"] as string[];
+      tags.push("added");
+      const sameTags = enriched["tags"] === tags;
+      enriched.addEventListener("message", (ev) => {
+        const msg = (ev as MessageEvent).data as string;
+        if (msg === "close-1011") {
+          enriched.close(1011, "internal");
+          return;
+        }
+        server.send(JSON.stringify({ echo: msg, attachment, tags: enriched["tags"], sameTags }));
+      });
+      return new (Response as unknown as new (b: null, i: unknown) => Response)(null, { status: 101, webSocket: client });
+    }
     if (url.pathname === "/ws") {
       const pair = new (globalThis as unknown as { WebSocketPair: new () => [unknown, LiveWebSocket] }).WebSocketPair();
       const [client, server] = [pair[0], pair[1]];
@@ -380,6 +419,10 @@ export class Echo {
         log.push(`live:message:${msg}`);
         if (msg === "close") {
           server.close(4000, "bye");
+          return;
+        }
+        if (msg === "close-1011") {
+          server.close(1011, "internal");
           return;
         }
         if (msg === "timer") {
