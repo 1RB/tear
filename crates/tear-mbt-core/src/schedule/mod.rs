@@ -146,7 +146,9 @@ fn labelled_key(d: &ReplayDecision) -> Option<LabelledKey> {
 ///
 /// A recorded decision matches only an applied one at the same choice point and occurrence,
 /// over the same runnable names, running the same named task. Index-addressed recorded
-/// decisions are not checked here.
+/// decisions are not checked here. If another host applies the identical labelled deviation
+/// at the same choice point, occurrence, set, and target, no miss is detected; total choice
+/// points are not in the token.
 pub(crate) fn unmatched_labelled<'a>(
     recorded: &'a [ReplayDecision],
     applied: &ScheduleLog,

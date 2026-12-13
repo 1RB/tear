@@ -633,8 +633,8 @@ async fn eval_candidate(
             effective_tape: res.effective_tape,
         },
         Some(fk) => {
-            // A candidate whose recorded schedule no longer fits did not reproduce the
-            // target failure; it is not a second bug to harvest.
+            // Any stale token did not reproduce the target failure; it is not a second
+            // bug to harvest. This intercept matches the stale error kind generally.
             if matches!(
                 &fk,
                 GuidedFailureKind::Error { phase, message, .. }
