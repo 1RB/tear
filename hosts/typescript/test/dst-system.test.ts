@@ -217,6 +217,55 @@ describe("ReplaySwitch helpers", () => {
     expect(sw.currentDeliveries()).toEqual([]);
   });
 
+  test("a reply through a service that does not own the call is refused, and the owner's reply routes", () => {
+    const sw = new ReplaySwitch({
+      hosts: [{ name: "server", nodes: ["server"] }],
+      services: ["llm", "other"],
+      links: { server: ["llm", "other"] },
+      epochNs: 1_000n,
+      horizonNs: 0n,
+    });
+    sw.beginStep();
+    sw.absorb(
+      "server",
+      "server",
+      replyOf({
+        out: [
+          {
+            conn: "s1",
+            from: "server",
+            to: "llm",
+            kind: "request",
+            method: "POST",
+            url: "http://llm.tear.test/v1/chat",
+            headers: {},
+            body: { text: "hi" },
+          },
+        ],
+      }),
+    );
+    expect(sw.openCalls().map((c) => c.id)).toEqual(["llm#1"]);
+
+    // The other service does not own the call: the reply names the call and both services,
+    // delivers nothing and leaves the call open.
+    expect(() => sw.replyService("other", "llm#1", { kind: "end" })).toThrow(
+      "call llm#1 belongs to service llm, not other",
+    );
+    expect(sw.ready()).toEqual([]);
+    // Only the host's request was delivered; the refused reply added no response.
+    expect(sw.currentDeliveries().map((d) => d.kind)).toEqual(["request"]);
+    expect(sw.openCalls().map((c) => c.id)).toEqual(["llm#1"]);
+
+    // The owning service's reply still routes, to the call's host.
+    sw.replyService("llm", "llm#1", { kind: "respond", json: { ok: true } });
+    const ready = sw.ready();
+    expect(ready.map((r) => r.label)).toEqual(["llm>server:response POST /v1/chat"]);
+    expect(sw.take(ready[0]!).msg?.kind).toBe("response");
+    expect(sw.currentDeliveries().map((d) => d.kind)).toEqual(["request", "response"]);
+    expect(sw.currentDeliveries()[1]!.payload).toMatchObject({ status: 200, body: { text: '{"ok":true}' } });
+    expect(sw.openCalls()).toEqual([]);
+  });
+
   test("ReplaySwitch PCT demotion, hold/release globs, generation isolation, occurrence, assertNoOpenRequests", () => {
     const sw = new ReplaySwitch({
       hosts: [
