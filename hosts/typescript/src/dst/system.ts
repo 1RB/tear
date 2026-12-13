@@ -1193,7 +1193,8 @@ class SystemSessionImpl implements DstSystemSession {
           first = false;
         }
       } else if ("serviceReply" in item.command) {
-        this.sw.replyService(item.command.serviceReply.call, item.command.serviceReply.part);
+        const { service, call, part } = item.command.serviceReply;
+        this.sw.replyService(service, call, part);
       } else {
         await this.applyEnv(item.command.env, opts);
       }
