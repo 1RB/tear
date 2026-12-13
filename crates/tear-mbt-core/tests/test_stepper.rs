@@ -11,8 +11,8 @@ use tear_mbt_core::tape::{decode_token, StepFrame, StepPhase, Tape, HOST_STREAM}
 use tear_mbt_core::test::{ChoiceWire, FailureWire, OpenCall, TestInfo};
 use tear_mbt_core::HostAdapter;
 use tear_mbt_core::{
-    is_stale_token, BootOutcome, GuidedConfig, GuidedFailureKind, Masks, ReplayDecision,
-    StepCommand, StepNext, StepOutcome, TestStepper, TraceStep,
+    is_stale_token, replay_guided, BootOutcome, GuidedConfig, GuidedFailureKind, Masks,
+    ReplayDecision, StepCommand, StepNext, StepOutcome, TestStepper, TraceStep,
 };
 use tear_pbt_core::{ChoiceAtom, PlainTape};
 use tear_protocol::{StepScheduler, StepSchedulerOptions, Task};
@@ -528,4 +528,18 @@ fn a_stepper_replay_with_an_unmatched_labelled_deviation_is_stale() {
     assert_eq!(stepped.step.index, 0);
     assert_eq!(stepped.step.failures.len(), 1, "{stepped:?}");
     assert_eq!(stepped.step.failures[0].operator, "error:choices");
+    // The token the stepper returns must carry the recorded deviation, so replaying
+    // it is stale again rather than passing on the applied decisions alone.
+    let mut again = single::Adapter::new(PoisonStepper::default());
+    let second = replay_guided(&mut again, &stepped.replay_token, &cfg).expect("a token");
+    let failure = second
+        .failure
+        .as_ref()
+        .expect("the stepper token is stale on replay");
+    match &failure.kind {
+        GuidedFailureKind::Error { phase, message, .. } => {
+            assert!(is_stale_token(phase, message), "{message}");
+        }
+        other => panic!("expected a stale-token error, got {other:?}"),
+    }
 }

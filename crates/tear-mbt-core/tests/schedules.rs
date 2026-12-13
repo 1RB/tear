@@ -12,8 +12,8 @@ use tear_mbt_core::schedule::ScheduleStrategy;
 use tear_mbt_core::tape::{decode_token, StatefulTape, StepFrame, StepPhase, Tape, HOST_STREAM};
 use tear_mbt_core::test::{ChoiceWire, FailureWire, OpenCall, TestInfo};
 use tear_mbt_core::{
-    encode_token, is_stale_token, replay_guided, run_guided, GuidedConfig, GuidedFailureKind,
-    ReplayDecision,
+    encode_token, is_stale_token, replay_guided, run_guided, shrink_token, GuidedConfig,
+    GuidedFailureKind, ReplayDecision,
 };
 use tear_pbt_core::{ChoiceAtom, PlainTape};
 use tear_protocol::{Schedule, StepScheduler, StepSchedulerOptions, Task};
@@ -507,13 +507,17 @@ fn labelled_deviation(at: u32, pick: u32, among: &[&str], nth: u32) -> ReplayDec
 }
 
 fn token_with_deviation(decision: ReplayDecision) -> String {
+    token_with_deviations(vec![decision])
+}
+
+fn token_with_deviations(decisions: Vec<ReplayDecision>) -> String {
     let mut frame = StepFrame::new(
         StepPhase::Fuzz,
         ChoiceAtom::new(0, 1, 0),
         PlainTape::default(),
         Vec::new(),
     );
-    frame.set_stream(HOST_STREAM, vec![decision]);
+    frame.set_stream(HOST_STREAM, decisions);
     encode_token(
         1,
         &Tape::Stateful(StatefulTape {
@@ -546,6 +550,62 @@ fn a_recorded_deviation_at_an_occurrence_the_host_never_reaches_is_stale() {
     let mut host = single::Adapter::new(Poison::default());
     let report = replay_guided(&mut host, &token, &config()).expect("a token");
     assert_stale(&report);
+    let returned = report
+        .failure
+        .as_ref()
+        .expect("the stale failure")
+        .replay_token
+        .clone();
+    let mut again = single::Adapter::new(Poison::default());
+    let second = replay_guided(&mut again, &returned, &config()).expect("a token");
+    assert_stale(&second);
+}
+
+/// Catches: a replay whose second recorded occurrence is unreachable returning a token
+/// holding only the first deviation, which then passes on replay.
+#[test]
+fn a_replay_with_an_unreachable_second_occurrence_returns_a_token_that_is_still_stale() {
+    let token = token_with_deviations(vec![
+        labelled_deviation(0, 1, &["safe", "poison"], 1),
+        labelled_deviation(1, 1, &["safe", "poison"], 2),
+    ]);
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config().with_bug(None)).expect("a token");
+    assert_stale(&report);
+    let returned = report
+        .failure
+        .as_ref()
+        .expect("the stale failure")
+        .replay_token
+        .clone();
+    let mut again = single::Adapter::new(Poison::default());
+    let second = replay_guided(&mut again, &returned, &config().with_bug(None)).expect("a token");
+    assert_stale(&second);
+}
+
+/// Catches: shrink spending trials on a stale initial replay and returning a token
+/// that passes, because the unmatched deviation was dropped from the effective tape.
+#[test]
+fn shrinking_a_stale_token_spends_no_trials_and_returns_a_still_stale_token() {
+    let token = token_with_deviations(vec![
+        labelled_deviation(0, 1, &["safe", "poison"], 1),
+        labelled_deviation(1, 1, &["safe", "poison"], 2),
+    ]);
+    let mut host = single::Adapter::new(Poison::default());
+    let shrunk = shrink_token(&mut host, &token, &config().with_bug(None))
+        .expect("a token")
+        .expect("the stale failure is kept");
+    assert_eq!(shrunk.shrink_trials, 0, "{shrunk:?}");
+    match &shrunk.kind {
+        GuidedFailureKind::Error { phase, message, .. } => {
+            assert!(is_stale_token(phase, message), "{message}");
+        }
+        other => panic!("expected a stale-token error, got {other:?}"),
+    }
+    let mut again = single::Adapter::new(Poison::default());
+    let second =
+        replay_guided(&mut again, &shrunk.replay_token, &config().with_bug(None)).expect("a token");
+    assert_stale(&second);
 }
 
 /// Catches: a recorded deviation that resolves to pick 0 when this host's default

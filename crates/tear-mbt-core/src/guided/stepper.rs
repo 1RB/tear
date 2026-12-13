@@ -521,6 +521,10 @@ async fn run_stepper(mut port: Port, ctrl: CtrlExchange, cfg: &GuidedConfig<'_>,
             if let Some(recorded_frame) = &frame {
                 if let Some(message) = stale_schedule(recorded_frame, &session.step_logs(), index) {
                     failure = Some(masking.error("choices", Some(index), message));
+                    // Keep the recorded deviations in this step's frame: the applied
+                    // log alone would drop the unmatched one, and a token built from
+                    // the frames would then pass on replay instead of being stale.
+                    step_frame.streams.clone_from(&recorded_frame.streams);
                 }
             }
         }
