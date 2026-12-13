@@ -43,7 +43,7 @@ In JSON, a failure's `origin` field:
 ## How identities are used
 
 - **Distinct failures.** With `--keep-going`, a failure counts as new only if its primary identity hasn't been seen. `failures` holds one failure per primary identity; every failing run, repeats included, is also in `occurrences`.
-- **Shrinking stays on target.** A failure can have several identities (one per differing field, per assertion). The first is its **primary** identity. While shrinking, a smaller case is accepted only if *any* of its identities equals the target's primary identity, so shrinking can't slide from one bug to another, and doesn't stall when an unrelated extra violation disappears.
+- **Shrinking stays on target.** A failure can have several identities (one per differing field, per assertion). The first is its **primary** identity. While shrinking, a smaller case replaces the best failure only if its primary identity equals the target's primary identity, so shrinking can't slide from one bug to another. A candidate whose primary identity differs can still be harvested as a secondary failure in a guided run.
 - **Secondary failures.** A smaller case that fails with a different identity is kept as a separate finding, shrunk towards its own identity, and reported under `also found:` with its own token.
 - **Comparing runs.** Identities are stable across runs and seeds, so you can compare them between revisions. The identity names a symptom, not a root cause: two failures may share one identity for different reasons, or one root cause may show two identities.
 
