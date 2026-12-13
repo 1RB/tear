@@ -29,6 +29,10 @@ pub const FRAME_MS: u64 = 200;
 pub const CLOCK_JUMP_THRESHOLD_MS: u64 = 500;
 /// The extra time a frame after a clock jump stays on screen.
 pub const CLOCK_JUMP_PAUSE_MS: u64 = 600;
+/// The most a pacing value may be: one day, in milliseconds. A frame or a pause
+/// longer than a day has no sane use in a recording, and capping the flags at
+/// this keeps every pacing sum well inside u64.
+pub const MAX_PACING_MS: u64 = 86_400_000;
 
 const VIEWER: &str = include_str!("viewer.html");
 const DATA_SLOT: &str = "/*TEAR_RECORDING_DATA*/null";
@@ -278,7 +282,7 @@ pub fn timeline(series: &[Vec<Frame>], frame_ms: u64, jump_pause_ms: u64) -> Vec
                 t_ns: t,
                 shown: shown.clone(),
                 jump_ms: jump,
-                ms: frame_ms + if jump.is_some() { jump_pause_ms } else { 0 },
+                ms: frame_ms.saturating_add(if jump.is_some() { jump_pause_ms } else { 0 }),
             }
         })
         .collect()
@@ -936,6 +940,19 @@ mod tests {
         );
         let below = timeline(&[vec![frame(0, 0), frame(1, 499)]], 200, 600);
         assert_eq!(below[1].jump_ms, None, "499 ms is under the threshold");
+    }
+
+    #[test]
+    fn timeline_saturates_instead_of_overflowing_on_extreme_pacing() {
+        let t = timeline(&[vec![frame(0, 0), frame(1, 2_100)]], u64::MAX, 1);
+        assert_eq!(t[0].ms, u64::MAX);
+        assert_eq!(t[1].ms, u64::MAX, "frame_ms plus jump_pause_ms saturates");
+        let half = timeline(
+            &[vec![frame(0, 0), frame(1, 2_100)]],
+            9_223_372_036_854_775_808,
+            0,
+        );
+        assert_eq!(half[1].ms, 9_223_372_036_854_775_808);
     }
 
     #[test]

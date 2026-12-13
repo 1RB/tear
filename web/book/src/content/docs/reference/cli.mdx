@@ -402,8 +402,8 @@ A recording is a directory `tear test --record` writes:
 | `--no-open` | Don't open a browser; print the URL. |
 | `--info` | Print a summary: test, status, steps, artifacts, frames, clock jumps, token. |
 | `--video <OUT.mp4>` | Render an H.264 MP4 (needs `ffmpeg`). |
-| `--frame-ms <N>` | With `--video`: each frame's time on screen (default 200). |
-| `--jump-pause-ms <N>` | With `--video`: the extra pause after a clock jump (default 600). |
+| `--frame-ms <N>` | With `--video`: each frame's time on screen (default 200, max 86400000). |
+| `--jump-pause-ms <N>` | With `--video`: the extra pause after a clock jump (default 600, max 86400000). |
 | `--node <NAME>` | With `--video` or `--info`: only this node's frames. |
 | `--explore` | Serve the live state-tree explorer for a test, system or component. |
 | `--host <CMD>` | With `--explore`: drive any host command instead of a file. |
