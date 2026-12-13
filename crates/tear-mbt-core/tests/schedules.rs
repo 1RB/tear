@@ -548,6 +548,21 @@ fn a_recorded_deviation_at_an_occurrence_the_host_never_reaches_is_stale() {
     assert_stale(&report);
 }
 
+/// Catches: a recorded deviation that resolves to pick 0 when this host's default
+/// order is swapped being reported stale, because the applied log drops pick 0.
+#[test]
+fn a_recorded_deviation_resolving_to_pick_zero_in_a_swapped_order_is_not_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["poison", "safe"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert!(
+        report.is_ok(),
+        "the swapped order runs safe at pick 0: {:?}",
+        report.failure
+    );
+    assert!(!host.0.poisoned, "safe ran");
+}
+
 /// The matching control for the occurrence test above: the same host and token shape at the
 /// occurrence it does reach still reproduces the planted failure.
 #[test]
@@ -573,9 +588,12 @@ fn a_recorded_deviation_whose_label_was_renamed_is_stale() {
 }
 
 /// A host that presents an audit pair before the race pair its token recorded first.
+/// The audit and race tasks carry distinct ids, so neither pair overwrites the
+/// other's labels in the log.
 #[derive(Default)]
 struct AuditFirst {
     closed: bool,
+    ran: String,
 }
 
 impl FakeApp for AuditFirst {
@@ -605,8 +623,8 @@ impl FakeApp for AuditFirst {
         let mut sched = StepScheduler::new(StepSchedulerOptions::default());
         sched.begin(schedule.cloned());
         let audit = [
-            Task::new("1").labeled("audit-a"),
-            Task::new("2").labeled("audit-b"),
+            Task::new("a1").labeled("audit-a"),
+            Task::new("a2").labeled("audit-b"),
         ];
         sched.pick(&audit);
         let race = [
@@ -614,8 +632,9 @@ impl FakeApp for AuditFirst {
             Task::new("2").labeled("cashback"),
         ];
         let pick = sched.pick(&race);
+        self.ran = race[pick].label.clone().unwrap_or_default();
         Ok(Did {
-            result: json!({ "ran": race[pick].label.clone().unwrap() }),
+            result: json!({ "ran": self.ran.clone() }),
             log: Some(sched.log()),
             ..Did::default()
         })
@@ -626,10 +645,11 @@ impl FakeApp for AuditFirst {
     }
 }
 
-/// Catches: the same labelled race reached at a different choice point position in the step
-/// passing as if the recorded interleaving had happened.
+/// Catches: a labelled deviation the host applied at a later choice point, after an
+/// audit pair with distinct ids, being reported stale because its choice point index
+/// shifted. Host label lookup ignores that index, so the match must ignore it too.
 #[test]
-fn a_recorded_deviation_reached_at_a_later_choice_point_is_stale() {
+fn a_recorded_deviation_applied_at_a_later_choice_point_is_not_stale() {
     let token = token_with_deviation(labelled_deviation(0, 1, &["charge", "cashback"], 1));
     let mut host = single::Adapter::new(AuditFirst::default());
     let report = replay_guided(
@@ -642,5 +662,10 @@ fn a_recorded_deviation_reached_at_a_later_choice_point_is_stale() {
             .with_bug(None),
     )
     .expect("a token");
-    assert_stale(&report);
+    assert!(
+        report.is_ok(),
+        "the scheduler picks cashback by label: {:?}",
+        report.failure
+    );
+    assert_eq!(host.0.ran, "cashback");
 }
