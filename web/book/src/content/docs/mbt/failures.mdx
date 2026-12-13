@@ -153,7 +153,8 @@ Three things sharpen identities:
 When a trial fails, its primary identity becomes the **target**. Every shrink candidate is replayed against the real app, and it replaces the best failure only if its primary identity equals the target. A candidate whose primary identity differs can still be harvested as a secondary failure in a guided run. So:
 
 - a smaller run whose primary identity differs is not accepted, and the shrinker can't slide from one bug into another;
-- a candidate that hits the target *and* other problems is accepted, so the result can drop unrelated noise along the way.
+- a candidate that hits the target *and* other problems is accepted only while the target is still its **primary** identity; extra violations are fine only then;
+- a shorter candidate that hits the target but changes the primary is rejected, which can leave the shrunk trace longer than that candidate.
 
 Different identities met while shrinking aren't thrown away. They're **harvested** as secondary failures and each is shrunk on its own, with its own identity as the target. Each comes with its own steps and token, printed under `also found:`.
 
