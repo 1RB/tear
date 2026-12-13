@@ -38,6 +38,7 @@ import {
   openTearShm,
 } from "../system/tear-shm.ts";
 import { type Choice } from "../gen.ts";
+import { passthroughEnv } from "./host-env.ts";
 import { actionTag, type EnvPort, freezeState, type HostPort, type Sent, type ServicePort, TestFailure, validateState } from "../test.ts";
 import { ensureComponentBuild } from "./component-cache.ts";
 import {
@@ -680,6 +681,8 @@ class ChildHostTransport implements HostTransport {
       args.push(cliPath, "system-host", absFile, host.name);
     }
 
+    Object.assign(env, passthroughEnv(process.env, env));
+
     if (process.platform === "win32") {
       const server = net.createServer();
       await new Promise<void>((resolve, reject) => {
@@ -1190,7 +1193,8 @@ class SystemSessionImpl implements DstSystemSession {
           first = false;
         }
       } else if ("serviceReply" in item.command) {
-        this.sw.replyService(item.command.serviceReply.call, item.command.serviceReply.part);
+        const { service, call, part } = item.command.serviceReply;
+        this.sw.replyService(service, call, part);
       } else {
         await this.applyEnv(item.command.env, opts);
       }

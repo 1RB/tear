@@ -144,6 +144,10 @@ const fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
+/// The shapes a system choice takes, as the `unknownRoute` failure and the CLI say them: a route
+/// keyed by a node name (a host's key unless it names its node), a declared service, or `env`.
+pub const UNKNOWN_ROUTE_HINT: &str = "a system choice must be keyed by a node name, usually the host key ({ <node>: action }), a service (service(...)) or env.*; a custom act doesn't change routing";
+
 /// Why a system trial failed.
 #[derive(Clone, Debug, Serialize)]
 #[allow(clippy::large_enum_variant)]
@@ -328,7 +332,10 @@ impl SystemFailureKind {
                 format!("node {node} did work while observed {}", at(*step))
             }
             Self::UnknownRoute { step, action } => {
-                format!("unknown route for {action} at step {}", step + 1)
+                format!(
+                    "unknown route for {action} at step {}: {UNKNOWN_ROUTE_HINT}",
+                    step + 1
+                )
             }
         }
     }
@@ -957,14 +964,9 @@ async fn candidate(
             effective_tape: out.tape,
         },
         Some(k) => {
-            let origins = k.origins(&rc.test_id);
-            let origin = if origins.contains(target) {
-                target.clone()
-            } else {
-                origins[0].clone()
-            };
+            // The candidate's primary identity only, as in guided shrinking.
             CandidateOutcome::Failed {
-                origin,
+                origin: k.origin(&rc.test_id),
                 effective_tape: out.tape,
                 value: (k, out.steps),
             }
@@ -1663,6 +1665,41 @@ mod tests {
         }
     }
 
+    /// Offers a choice whose shape is not a route: a custom `act` does not decide routing.
+    #[derive(Default)]
+    struct BadRoute {
+        sends: u32,
+    }
+
+    impl SystemAdapter for BadRoute {
+        fn answer(&mut self, need: SystemNeed) -> SystemReply {
+            match need {
+                SystemNeed::Open { .. }
+                | SystemNeed::Act { .. }
+                | SystemNeed::Turn { .. }
+                | SystemNeed::Close { .. } => quiet_host(),
+                SystemNeed::Settle { .. } => {
+                    let mut r = HostReply::quiet();
+                    r.result = Some(json!({}));
+                    Ok(SystemAnswer::Host(r))
+                }
+                SystemNeed::DriverOpen { .. }
+                | SystemNeed::DriverReply { .. }
+                | SystemNeed::DriverCheck { .. }
+                | SystemNeed::DriverClose => quiet_driver(),
+                SystemNeed::DriverChoices { .. } => Ok(SystemAnswer::Driver(DriverReply {
+                    id: 0,
+                    outcome: DriverReplyOutcome::Result(raw(json!({
+                        "choices": [{ "action": { "tag": "client", "action": { "kind": "go" } } }]
+                    }))),
+                    state: None,
+                })),
+                SystemNeed::DriverAct { actions, .. } => send_all(&actions, &mut self.sends),
+                other => panic!("unexpected need {other:?}"),
+            }
+        }
+    }
+
     /// Fails an act with a non-JSON state, the way the driver reports it.
     #[derive(Default)]
     struct StatePhase;
@@ -1763,7 +1800,25 @@ mod tests {
     }
 
     #[test]
-    fn a_shrink_candidate_keeps_a_target_that_is_one_of_its_origins() {
+    fn an_unknown_route_names_the_shapes_a_system_choice_takes() {
+        let sys = SystemConfig::new([("app", vec!["app"])], Vec::<String>::new());
+        let report = drive_system(explore_system(&sys, &rc()), &mut BadRoute::default());
+        let failure = report.failure.expect("a choice that is not a route fails");
+        assert_eq!(failure.origin.operator, "unknown-route");
+        let message = failure.kind.message();
+        assert!(message.contains("node name"), "{message}");
+        assert!(message.contains("usually the host key"), "{message}");
+        assert!(message.contains("{ <node>: action }"), "{message}");
+        assert!(message.contains("service(...)"), "{message}");
+        assert!(message.contains("env.*"), "{message}");
+        assert!(
+            message.contains("custom act doesn't change routing"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_shrink_candidate_reports_its_primary_identity_not_a_target_it_also_contains() {
         let sys = SystemConfig::new([("app", vec!["app"])], Vec::<String>::new());
         let rc = SystemRunConfig {
             runs: 1,
@@ -1794,9 +1849,10 @@ mod tests {
         match out {
             CandidateOutcome::Failed { origin, .. } => {
                 assert_eq!(
-                    origin, target,
-                    "the candidate's second identity is still the target"
+                    origin.operator, "assert:late@/early",
+                    "the candidate's primary identity, not the /late target it also contains"
                 );
+                assert_ne!(origin, target);
             }
             CandidateOutcome::NonFailing { .. } => panic!("the candidate fails"),
         }

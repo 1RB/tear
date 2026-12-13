@@ -4,7 +4,7 @@ use crate::guided::types::{GuidedConfig, GuidedFailureKind, GuidedStep, Masks, S
 use crate::run::{HostCaps, HostError, Idle, Port, StreamLogs};
 use crate::schedule::{decisions_from_log, merge_log, rebase, Schedule, ScheduleLog};
 use crate::tape::{StatefulHeader, StatefulTape, StepFrame, DB_STREAM, HOST_STREAM, HOST_STREAMS};
-use crate::tape_walk::{draw_step_frame, stale_choice, DrawCursor, TraceStep};
+use crate::tape_walk::{draw_step_frame, stale_choice, stale_schedule, DrawCursor, TraceStep};
 use crate::test::{action_tag, failure_info, Choice, Name, ReplyPart, TestInfo};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -533,6 +533,7 @@ pub(crate) async fn run_single_trial(
             tape.steps.iter().cloned().map(Some).collect()
         }
     };
+    let frames_to_run_len = frames_to_run.len();
 
     for recorded in frames_to_run {
         let index = steps.len();
@@ -796,6 +797,14 @@ pub(crate) async fn run_single_trial(
                 }
             }
         }
+        // Labelled deviations only: index-addressed decisions keep today's semantics.
+        if step_failure_kind.is_none() && !masking.masked_clean {
+            if let Some(recorded_frame) = &recorded {
+                if let Some(message) = stale_schedule(recorded_frame, &session.step_logs(), index) {
+                    step_failure_kind = Some(masking.error("choices", Some(index), message));
+                }
+            }
+        }
         if let Some(kind) = &step_failure_kind {
             if step_failures.is_empty() {
                 step_failures.push(step_failure(kind));
@@ -818,6 +827,28 @@ pub(crate) async fn run_single_trial(
         }
         if masking.masked_clean {
             break;
+        }
+    }
+
+    if matches!(
+        source,
+        StepSource::Replay { .. } | StepSource::Candidate { .. }
+    ) && failure.is_none()
+        && !masking.masked_clean
+        && !masking.stop
+        && steps.len() == frames_to_run_len
+    {
+        let index = steps.len();
+        match port.choices(session.now_ns, &session.calls).await {
+            Ok(reply) => {
+                session.state = reply.state.or(session.state.clone());
+                if let Err(message) = drawable_choices(&reply.choices) {
+                    failure = Some(masking.error("choices", Some(index), message));
+                }
+            }
+            Err(e) => {
+                failure = masking.classify("choices", "choices", Some(index), e);
+            }
         }
     }
 
