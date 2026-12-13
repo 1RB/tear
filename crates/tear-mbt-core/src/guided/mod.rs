@@ -410,6 +410,16 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
     report
 }
 
+/// Whether a failure is a replay stopping on a token that no longer fits, rather than
+/// a failure the token recorded.
+fn stale_failure(kind: &GuidedFailureKind) -> bool {
+    matches!(
+        kind,
+        GuidedFailureKind::Error { phase, message, .. }
+            if crate::tape_walk::is_stale_token(phase, message)
+    )
+}
+
 async fn replay_tape(
     port: &mut Port,
     cfg: &GuidedConfig<'_>,
@@ -440,7 +450,14 @@ async fn replay_tape(
     report.boot_snapshot = outcome.boot_snapshot;
     report.masked_bugs = outcome.masked_bugs;
     report.masked_issues = outcome.masked_issues;
-    let token = encode_token(seed, &Tape::Stateful(outcome.effective_tape));
+    // A stale replay keeps the recorded tape as its token: the effective tape holds
+    // only what this host applied, so encoding it would drop the part that did not
+    // fit and the returned token would pass on replay.
+    let token = if outcome.failure.as_ref().is_some_and(stale_failure) {
+        encode_token(seed, &Tape::Stateful(tape.clone()))
+    } else {
+        encode_token(seed, &Tape::Stateful(outcome.effective_tape))
+    };
     report.last_replay_token = Some(token);
     report.steps = outcome.steps;
     if let Some(kind) = outcome.failure {
@@ -490,6 +507,24 @@ async fn shrink_tape(
     let origin = kind.origin(&test_id);
     let unshrunk_steps = initial.steps.len();
     let found_step = kind.step();
+    if stale_failure(&kind) {
+        // A stale token has no recorded failure to shrink: every candidate is
+        // non-failing by construction, and the effective tape would drop the
+        // unmatched recorded deviation. Keep the stale failure, spend no trials,
+        // and return the recorded tape so its token is stale on replay again.
+        return Some(GuidedFailure {
+            seed,
+            kind,
+            origin,
+            steps: initial.steps,
+            replay_token: encode_token(seed, &Tape::Stateful(tape)),
+            unshrunk_steps,
+            shrink_trials: 0,
+            run_index: 0,
+            step: found_step,
+            elapsed_ms: 0,
+        });
+    }
     let (best, _, _) = shrink_trial(port, cfg, &info, seed, origin.clone(), initial).await;
     let best = best?;
     Some(GuidedFailure {
@@ -633,6 +668,13 @@ async fn eval_candidate(
             effective_tape: res.effective_tape,
         },
         Some(fk) => {
+            // Any stale token did not reproduce the target failure; it is not a second
+            // bug to harvest. This intercept matches the stale error kind generally.
+            if stale_failure(&fk) {
+                return CandidateOutcome::NonFailing {
+                    effective_tape: res.effective_tape,
+                };
+            }
             // The candidate's primary identity only. Rewriting it to a target that is
             // merely also present would claim an origin the replayed token does not have.
             CandidateOutcome::Failed {

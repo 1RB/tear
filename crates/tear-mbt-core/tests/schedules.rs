@@ -9,9 +9,13 @@ use serde_json::{json, Value};
 use single::{choice, mismatch, runtime_log, Did, FakeApp};
 use tear_mbt_core::run::{HostCaps, HostError, Idle, Opened};
 use tear_mbt_core::schedule::ScheduleStrategy;
-use tear_mbt_core::tape::{decode_token, Tape};
+use tear_mbt_core::tape::{decode_token, StatefulTape, StepFrame, StepPhase, Tape, HOST_STREAM};
 use tear_mbt_core::test::{ChoiceWire, FailureWire, OpenCall, TestInfo};
-use tear_mbt_core::{replay_guided, run_guided, GuidedConfig};
+use tear_mbt_core::{
+    encode_token, is_stale_token, replay_guided, run_guided, shrink_token, GuidedConfig,
+    GuidedFailureKind, ReplayDecision,
+};
+use tear_pbt_core::{ChoiceAtom, PlainTape};
 use tear_protocol::{Schedule, StepScheduler, StepSchedulerOptions, Task};
 
 #[derive(Default)]
@@ -491,4 +495,237 @@ fn a_host_without_a_scheduler_is_never_sent_one() {
     );
     assert!(report.is_ok(), "{:?}", report.failure);
     assert_eq!(host.0.schedules_seen, 0);
+}
+
+fn labelled_deviation(at: u32, pick: u32, among: &[&str], nth: u32) -> ReplayDecision {
+    ReplayDecision {
+        at,
+        pick,
+        among: Some(among.iter().map(|s| (*s).to_owned()).collect()),
+        nth: Some(nth),
+    }
+}
+
+fn token_with_deviation(decision: ReplayDecision) -> String {
+    token_with_deviations(vec![decision])
+}
+
+fn token_with_deviations(decisions: Vec<ReplayDecision>) -> String {
+    let mut frame = StepFrame::new(
+        StepPhase::Fuzz,
+        ChoiceAtom::new(0, 1, 0),
+        PlainTape::default(),
+        Vec::new(),
+    );
+    frame.set_stream(HOST_STREAM, decisions);
+    encode_token(
+        1,
+        &Tape::Stateful(StatefulTape {
+            header: Default::default(),
+            steps: vec![frame],
+        }),
+    )
+}
+
+fn assert_stale(report: &tear_mbt_core::GuidedReport) {
+    let failure = report
+        .failure
+        .as_ref()
+        .expect("an unmatched recorded deviation must not pass cleanly");
+    assert_eq!(failure.origin.operator, "error:choices", "{failure:?}");
+    assert_eq!(failure.step, Some(0));
+    match &failure.kind {
+        GuidedFailureKind::Error { phase, message, .. } => {
+            assert!(is_stale_token(phase, message), "{message}");
+        }
+        other => panic!("expected a stale-token error, got {other:?}"),
+    }
+}
+
+/// Catches: replay reporting a pass when the recorded deviation's occurrence never happens
+/// on this host, because its scheduler quietly ran the default order instead.
+#[test]
+fn a_recorded_deviation_at_an_occurrence_the_host_never_reaches_is_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "poison"], 2));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert_stale(&report);
+    let returned = report
+        .failure
+        .as_ref()
+        .expect("the stale failure")
+        .replay_token
+        .clone();
+    let mut again = single::Adapter::new(Poison::default());
+    let second = replay_guided(&mut again, &returned, &config()).expect("a token");
+    assert_stale(&second);
+}
+
+/// Catches: a replay whose second recorded occurrence is unreachable returning a token
+/// holding only the first deviation, which then passes on replay.
+#[test]
+fn a_replay_with_an_unreachable_second_occurrence_returns_a_token_that_is_still_stale() {
+    let token = token_with_deviations(vec![
+        labelled_deviation(0, 1, &["safe", "poison"], 1),
+        labelled_deviation(1, 1, &["safe", "poison"], 2),
+    ]);
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config().with_bug(None)).expect("a token");
+    assert_stale(&report);
+    let returned = report
+        .failure
+        .as_ref()
+        .expect("the stale failure")
+        .replay_token
+        .clone();
+    let mut again = single::Adapter::new(Poison::default());
+    let second = replay_guided(&mut again, &returned, &config().with_bug(None)).expect("a token");
+    assert_stale(&second);
+}
+
+/// Catches: shrink spending trials on a stale initial replay and returning a token
+/// that passes, because the unmatched deviation was dropped from the effective tape.
+#[test]
+fn shrinking_a_stale_token_spends_no_trials_and_returns_a_still_stale_token() {
+    let token = token_with_deviations(vec![
+        labelled_deviation(0, 1, &["safe", "poison"], 1),
+        labelled_deviation(1, 1, &["safe", "poison"], 2),
+    ]);
+    let mut host = single::Adapter::new(Poison::default());
+    let shrunk = shrink_token(&mut host, &token, &config().with_bug(None))
+        .expect("a token")
+        .expect("the stale failure is kept");
+    assert_eq!(shrunk.shrink_trials, 0, "{shrunk:?}");
+    match &shrunk.kind {
+        GuidedFailureKind::Error { phase, message, .. } => {
+            assert!(is_stale_token(phase, message), "{message}");
+        }
+        other => panic!("expected a stale-token error, got {other:?}"),
+    }
+    let mut again = single::Adapter::new(Poison::default());
+    let second =
+        replay_guided(&mut again, &shrunk.replay_token, &config().with_bug(None)).expect("a token");
+    assert_stale(&second);
+}
+
+/// Catches: a recorded deviation that resolves to pick 0 when this host's default
+/// order is swapped being reported stale, because the applied log drops pick 0.
+#[test]
+fn a_recorded_deviation_resolving_to_pick_zero_in_a_swapped_order_is_not_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["poison", "safe"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert!(
+        report.is_ok(),
+        "the swapped order runs safe at pick 0: {:?}",
+        report.failure
+    );
+    assert!(!host.0.poisoned, "safe ran");
+}
+
+/// The matching control for the occurrence test above: the same host and token shape at the
+/// occurrence it does reach still reproduces the planted failure.
+#[test]
+fn a_matching_recorded_deviation_still_reproduces_its_failure() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "poison"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    let failure = report.failure.expect("the poison task runs");
+    assert_eq!(failure.origin.operator, "assert:poison-ran:variant:poison");
+    assert!(!matches!(
+        &failure.kind,
+        GuidedFailureKind::Error { phase, message, .. } if is_stale_token(phase, message)
+    ));
+}
+
+/// Catches: a renamed task label silently dropping the recorded deviation on replay.
+#[test]
+fn a_recorded_deviation_whose_label_was_renamed_is_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["safe", "rebate"], 1));
+    let mut host = single::Adapter::new(Poison::default());
+    let report = replay_guided(&mut host, &token, &config()).expect("a token");
+    assert_stale(&report);
+}
+
+/// A host that presents an audit pair before the race pair its token recorded first.
+/// The audit and race tasks carry distinct ids, so neither pair overwrites the
+/// other's labels in the log.
+#[derive(Default)]
+struct AuditFirst {
+    closed: bool,
+    ran: String,
+}
+
+impl FakeApp for AuditFirst {
+    fn test(&self) -> TestInfo {
+        TestInfo {
+            id: "audit".to_owned(),
+            description: None,
+            max_steps: Some(3),
+            bug: None,
+            services: None,
+            hosts: vec!["app".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+        }
+    }
+
+    fn caps(&self) -> HostCaps {
+        HostCaps { schedules: true }
+    }
+
+    fn choices(&mut self, _now_ns: u64, _calls: &[OpenCall]) -> Result<Vec<ChoiceWire>, HostError> {
+        Ok(vec![choice(json!({ "kind": "work" }))])
+    }
+
+    fn act(&mut self, _action: &Value, schedule: Option<&Schedule>) -> Result<Did, HostError> {
+        let mut sched = StepScheduler::new(StepSchedulerOptions::default());
+        sched.begin(schedule.cloned());
+        let audit = [
+            Task::new("a1").labeled("audit-a"),
+            Task::new("a2").labeled("audit-b"),
+        ];
+        sched.pick(&audit);
+        let race = [
+            Task::new("1").labeled("charge"),
+            Task::new("2").labeled("cashback"),
+        ];
+        let pick = sched.pick(&race);
+        self.ran = race[pick].label.clone().unwrap_or_default();
+        Ok(Did {
+            result: json!({ "ran": self.ran.clone() }),
+            log: Some(sched.log()),
+            ..Did::default()
+        })
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+    }
+}
+
+/// Catches: a labelled deviation the host applied at a later choice point, after an
+/// audit pair with distinct ids, being reported stale because its choice point index
+/// shifted. Host label lookup ignores that index, so the match must ignore it too.
+#[test]
+fn a_recorded_deviation_applied_at_a_later_choice_point_is_not_stale() {
+    let token = token_with_deviation(labelled_deviation(0, 1, &["charge", "cashback"], 1));
+    let mut host = single::Adapter::new(AuditFirst::default());
+    let report = replay_guided(
+        &mut host,
+        &token,
+        &GuidedConfig::new()
+            .with_test("audit")
+            .with_seed(1)
+            .with_runs(1)
+            .with_bug(None),
+    )
+    .expect("a token");
+    assert!(
+        report.is_ok(),
+        "the scheduler picks cashback by label: {:?}",
+        report.failure
+    );
+    assert_eq!(host.0.ran, "cashback");
 }
