@@ -220,6 +220,7 @@ export class TaskHostScheduler implements HostScheduler {
 
 - **`defer`** queues a task under a label. Labels are what saved schedules address, so keep them stable across code changes.
 - **`run`** starts the app's work and drives the loop until its promise settles.
+- **Local I/O in a task** may be awaited by work inside `run`/`defer` when it is a picked task the scheduler drives: while a picked task is pending, the scheduler waits for it up to `ioDeadlineMs` (default 2,000 ms) instead of reporting idle, and past the deadline fails naming the task. Local I/O awaited outside any task (for example directly in `run`'s work beside a deferred task) is not seen.
 - **`hold`/`release`** keep tasks whose label starts with a prefix unpickable, for a delayed link or a queue that is paused.
 - **`sleep`/`advance`** are the scheduler's own virtual timer and clock. A test with a scheduler can't also use `clock: "virtual"`, so read time through `now()` and wait through `sleep(ms)`.
 

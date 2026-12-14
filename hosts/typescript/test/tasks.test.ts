@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TASK_EPOCH_MS, TaskHostScheduler } from "../src/index.ts";
 import type { Schedule } from "../src/protocol.ts";
 import { addressed } from "../src/schedule.ts";
@@ -308,6 +311,49 @@ describe("TaskHostScheduler", () => {
     expect(await running).toBe("ok");
     expect(await settled).toEqual({ settled: true, reason: "idle", pendingIo: [], nextTimerNs: null });
     expect(done).toEqual(["main", "trailing"]);
+  });
+
+  test("a picked task may await local I/O (crypto.subtle.digest)", async () => {
+    const sched = new TaskHostScheduler();
+    const data = new Uint8Array(8 * 1024 * 1024);
+    const value = await sched.run(() =>
+      sched.defer("hash", async () => {
+        const digest = await crypto.subtle.digest("SHA-256", data);
+        return digest.byteLength;
+      }),
+    );
+    expect(value).toBe(32);
+  });
+
+  test("a picked task may await local I/O (fs.promises.readFile)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "tear-tasks-"));
+    try {
+      const file = join(dir, "data");
+      const data = new Uint8Array(8 * 1024 * 1024);
+      await writeFile(file, data);
+      const sched = new TaskHostScheduler();
+      const size = await sched.run(() =>
+        sched.defer("read", async () => (await readFile(file)).byteLength),
+      );
+      expect(size).toBe(data.byteLength);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a picked task past the io deadline fails naming its label", async () => {
+    const sched = new TaskHostScheduler({ ioDeadlineMs: 25 });
+    const stuck = sched.defer("never-settles", () => new Promise<never>(() => {}));
+    await expect(sched.run(() => stuck)).rejects.toThrow(/never-settles/);
+  });
+
+  test("settle reports a picked task past the io deadline as open I/O", async () => {
+    const sched = new TaskHostScheduler({ ioDeadlineMs: 25 });
+    void sched.defer("slow-reading", () => new Promise<never>(() => {}));
+    const out = await sched.settle();
+    expect(out.settled).toBe(false);
+    expect(out.reason).toBe("io");
+    expect(out.pendingIo).toContain("slow-reading");
   });
 
   test("teardown drops pending tasks and sleeps without unhandled rejections", async () => {
