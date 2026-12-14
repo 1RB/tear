@@ -17,7 +17,7 @@ Follow this page once per machine. Install the CLI first: everything in the [Qui
 
 | You want to use | You need | Runs on |
 |---|---|---|
-| **The `tear` CLI & TypeScript SDK** (`@anomaly/tear`) | Node.js 18+ on `PATH` for the npm package's `tear` launcher, even when installed with Bun; on a Bun-only machine run `bunx --bun tear` or `bun --bun x tear`, or use the standalone binary (it installs the prebuilt native `tear` binary automatically; the standalone binary needs no JS runtime); Rust and Cargo (stable) only to build from source | Linux, macOS, Windows |
+| **The `tear` CLI & TypeScript SDK** (`@anomaly/tear`) | Node.js 18+ on `PATH` for the npm package's `tear` launcher, even when installed with Bun; on a Bun-only machine run `bunx --bun tear` or `bun --bun x tear`, or use the standalone binary (the npm package installs the prebuilt native `tear` binary automatically; the standalone binary needs no JS runtime); Rust and Cargo (stable) only to build from source | Linux, macOS, Windows |
 | **Model-based tests in TypeScript** (`@anomaly/tear/mbt`: `*.tear.ts`, `*.system.ts`, `*.tear.tsx`) | The `tear` CLI and Bun; Node.js 26 or later only for `js({ engine: "node" })` hosts; `ffmpeg` only for `tear view --video` | Linux, macOS, Windows |
 | **Model-based tests in Rust** (`tear-host`) | Rust and Cargo; the test is a crate binary that calls `serve_tests`, built and run by `tear test` | Linux, macOS, Windows |
 | **Model-based tests in Swift** (`TearHost`) | Swift 6.0 or later; the test is a host binary that calls `serveTests` | Linux, macOS, iOS |
@@ -59,7 +59,7 @@ Verify the bundled CLI binary works:
 bunx --bun tear --version
 ```
 
-The npm package's `tear` launcher is a Node.js script, so running `tear` directly (or `bunx tear`) needs Node.js 18+ on `PATH` even when you installed with Bun. On a Bun-only machine, run it with `bunx --bun tear` or `bun --bun x tear`, or install the standalone binary instead (below).
+The npm package's `tear` launcher is a Node.js script, so running `tear` directly needs Node.js 18+ on `PATH` even when you installed with Bun. On a Bun-only machine, run it with `bunx --bun tear` or `bun --bun x tear`, or install the standalone binary instead (below).
 
 ### Install the agent skill
 
