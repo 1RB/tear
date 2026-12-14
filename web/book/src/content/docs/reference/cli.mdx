@@ -474,7 +474,7 @@ tear pbt verify --runner typescript --family shrinking
 tear doctor
 ```
 
-Prints the OS and architecture, then one line per toolchain: `cargo`, `rustc`, `bun` (or `TEAR_BUN`), `node` (or `TEAR_NODE`), `swift`, `java`, `adb`, `simctl` (macOS), and `ffmpeg` (or `TEAR_FFMPEG`). `cargo`, `rustc` and `bun` are core; `node`, `swift`, `java` (Kotlin hosts), `adb` (Android Emulator/devices), `simctl` (iOS Simulator on macOS), and `ffmpeg` (`tear view --video`) are optional. A missing toolchain is reported as `not found` and never fails the check. On an OS tear doesn't know, the header says `(untested)` and the command exits 2.
+Prints the OS and architecture, then one line per toolchain: `cargo`, `rustc`, `bun` (or `TEAR_BUN`), `node` (or `TEAR_NODE`), `swift`, `java`, `adb`, `simctl` (macOS), and `ffmpeg` (or `TEAR_FFMPEG`). `cargo`, `rustc` and `bun` are core; `node` (optional: needed for `js({ engine: "node" })` hosts and to run the npm package's `tear` launcher directly, which needs Node.js 18+ on `PATH`; on Bun-only machines use `bunx --bun tear` or `bun --bun x tear`, or the standalone binary), `swift`, `java` (Kotlin hosts), `adb` (Android Emulator/devices), `simctl` (iOS Simulator on macOS), and `ffmpeg` (`tear view --video`) are optional. A missing toolchain is reported as `not found` and never fails the check. On an OS tear doesn't know, the header says `(untested)` and the command exits 2.
 
 ```text
 PASS tear doctor
