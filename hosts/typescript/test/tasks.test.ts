@@ -373,15 +373,18 @@ describe("TaskHostScheduler", () => {
     const slow = sched.run(() => stuck);
     // A peer run settling on a real timer bumps activity partway through the stall.
     const peer = sched.run(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
-    const err = await slow.then(
-      () => null,
-      (e: unknown) => e,
-    );
-    const elapsed = performance.now() - began;
-    expect(err).toBeInstanceOf(Error);
-    expect((err as Error).message).toContain("blocked (io) after 200 ms: active: stuck");
-    expect(elapsed).toBeLessThan(320);
-    await peer;
+    try {
+      const err = await slow.then(
+        () => null,
+        (e: unknown) => e,
+      );
+      const elapsed = performance.now() - began;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain("blocked (io) after 200 ms: active: stuck");
+      expect(elapsed).toBeLessThan(320);
+    } finally {
+      await peer;
+    }
   });
 
   test("settle returns idle immediately with a picked task awaiting a later gate", async () => {

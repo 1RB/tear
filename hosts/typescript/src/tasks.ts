@@ -15,7 +15,7 @@ export interface TaskHostSchedulerOptions extends StepSchedulerOptions {
   readonly settleHorizonMs?: number;
   /** A safety cap on scheduler quanta per `run` or `settle` (default 100 000). */
   readonly maxQuanta?: number;
-  /** How long `run()` waits, in real milliseconds, while its own work is pending and a picked task is in flight (default 2000). `settle()` never waits. */
+  /** How long `run()` waits, in real milliseconds, while its own work is pending and a picked task is in flight (default 2000). `settle()` reports idle immediately when no `run()` is active; when it joins an active `run()` whose picked task stalls, it waits with that run up to `ioDeadlineMs` and returns `{ settled: false, reason: "io", pendingIo: [active ∪ held labels] }`. */
   readonly ioDeadlineMs?: number;
 }
 
@@ -401,8 +401,11 @@ export class TaskHostScheduler implements HostScheduler {
    * (more while work is active, bounded at `MAX_DRAIN_TURNS` so work awaiting another deferred
    * task or timer yields back to `pump`). When nothing else can run and `run()` is awaiting its
    * work while a picked task is pending with no held task or timer blocking it, `pump` waits for
-   * that task up to `ioDeadlineMs` instead of reporting idle. `settle()` still reports idle
-   * immediately. Work waiting on real I/O outside any picked task is not seen.
+   * that task up to `ioDeadlineMs` instead of reporting idle. `settle()` reports idle
+   * immediately when no `run()` is active; when it joins an active `run()` whose picked task
+   * stalls, it waits with that run up to `ioDeadlineMs` and returns
+   * `{ settled: false, reason: "io", pendingIo: [active ∪ held labels] }`. Work waiting on real
+   * I/O outside any picked task is not seen.
    */
   private async drain(gen: number, timerFired: boolean): Promise<void> {
     let seen = this.activity;
