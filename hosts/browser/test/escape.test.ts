@@ -9,7 +9,7 @@
  *   machine (`requestAdapter()` resolves null) and only `webgpu: "refuse"` fails loudly.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { browser, closeSharedBrowser } from "../src/index.ts";
+import { type BrowserOptions, browser, closeSharedBrowser } from "../src/index.ts";
 import { harness } from "./helpers.ts";
 
 afterAll(() => closeSharedBrowser());
@@ -22,6 +22,16 @@ const host = browser<void, string, string[]>({
   act: (page, code) => page.evaluate((c) => void (0, eval)(c), code),
   observe: (page) => page.evaluate(() => (globalThis as unknown as { log: string[] }).log),
 });
+
+/** `typeof navigator.serviceWorker` on the default host (absent off secure contexts). */
+async function serviceWorkerKind(): Promise<string> {
+  const h = harness(host);
+  await h.open();
+  await h.act("log.push(typeof navigator.serviceWorker);");
+  const [kind] = await h.observe<string[]>();
+  await h.close();
+  return kind ?? "undefined";
+}
 
 async function refused(code: string, api: string): Promise<void> {
   const h = harness(host);
@@ -51,7 +61,60 @@ describe("workers inside sandbox", () => {
     expect(sec).toBe("true");
     if (kind !== "undefined") {
       await refused("navigator.serviceWorker.register('/w.js').catch((e) => log.push(e.name));", "serviceWorker");
+      // The prototype is not a bypass around the instance refusal.
+      await refused(
+        "ServiceWorkerContainer.prototype.register.call(navigator.serviceWorker, '/w.js').catch((e) => log.push(e.name));",
+        "serviceWorker",
+      );
     }
+  });
+  test("serviceWorkers: \"stub\" rejects register plainly, with no escape, for best-effort PWA shells", async () => {
+    if ((await serviceWorkerKind()) === "undefined") return;
+    const stubHost = browser<void, string, string[]>({
+      files: { "index.html": "<!doctype html><script>window.log = [];</script>" },
+      serviceWorkers: "stub",
+      act: (page, code) => page.evaluate((c) => void (0, eval)(c), code),
+      observe: (page) => page.evaluate(() => (globalThis as unknown as { log: string[] }).log),
+    });
+    const h = harness(stubHost);
+    await h.open();
+    const r = await h.act(
+      "navigator.serviceWorker.register('/sw.js').catch((e) => log.push(e.name));" +
+        "ServiceWorkerContainer.prototype.register.call(navigator.serviceWorker, '/sw.js').catch((e) => log.push(e.name));",
+    );
+    expect(r.ok).toBe(true);
+    expect(await h.observe<string[]>()).toEqual(["SecurityError", "SecurityError"]);
+    await h.close();
+  });
+  test("registering at page load (#73): \"block\" fails open(), \"stub\" opens with a caught SecurityError", async () => {
+    if ((await serviceWorkerKind()) === "undefined") return;
+    // The #73 shape: an inline script registers before any step runs, catching the rejection.
+    const page =
+      "<!doctype html><script>window.log = [];" +
+      "navigator.serviceWorker.register('/sw.js').catch((e) => log.push(e.name));</script>";
+    const opts: BrowserOptions<void, string, string[]> = {
+      files: { "index.html": page },
+      act: (page, code) => page.evaluate((c) => void (0, eval)(c), code),
+      observe: (page) => page.evaluate(() => (globalThis as unknown as { log: string[] }).log),
+    };
+    // Default "block": the escape is recorded during load, so open() itself fails — and the
+    // message says registration is blocked, not that traffic escaped.
+    let err: unknown;
+    try {
+      await harness(browser<void, string, string[]>(opts)).open();
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(Error);
+    const message = (err as Error).message;
+    expect(message).toContain("unhooked-traffic");
+    expect(message).toContain("service worker runs on an unvirtualized OS thread");
+    expect(message).not.toContain("escapes tear's network");
+    // "stub": the same page opens fine and sees the caught SecurityError.
+    const h = harness(browser<void, string, string[]>({ ...opts, serviceWorkers: "stub" }));
+    await h.open();
+    expect(await h.observe<string[]>()).toEqual(["SecurityError"]);
+    await h.close();
   });
 });
 

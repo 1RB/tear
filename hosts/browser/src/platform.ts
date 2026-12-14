@@ -71,6 +71,15 @@ export interface BrowserOptions<App = void, Action = unknown, Snap = unknown> {
    * `SharedArrayBuffer` exists. Opt-in because isolation changes how apps feature-detect.
    */
   readonly crossOriginIsolated?: boolean;
+  /**
+   * How `navigator.serviceWorker.register` is refused (default `"block"`). A real service worker
+   * runs on its own OS thread, off tear's clock, so it is never run: `"block"` records the call as
+   * an `unhooked-traffic` escape and fails the trial even when the page catches the rejection.
+   * `"stub"` is for pages whose service worker is a best-effort shell (a PWA offline cache):
+   * `register` still rejects with a `SecurityError`, but records no escape, so a caught rejection
+   * is non-fatal (an unhandled one still fails as a page defect).
+   */
+  readonly serviceWorkers?: "block" | "stub";
   /** Extra response headers sent with every file served from the app's own origin. */
   readonly headers?: Readonly<Record<string, string>>;
   /** Initial URL path and query relative to `http://<node>.tear.localhost/` (default `"/"`). */
@@ -259,6 +268,11 @@ export class BrowserPlatform<App = void, Action = unknown, Snap = unknown> imple
   readonly options: BrowserOptions<App, Action, Snap>;
 
   constructor(options: BrowserOptions<App, Action, Snap>) {
+    if (options.serviceWorkers !== undefined && options.serviceWorkers !== "block" && options.serviceWorkers !== "stub") {
+      throw new Error(
+        `browser({ serviceWorkers }): serviceWorkers must be "block" or "stub", got ${String(options.serviceWorkers)}`,
+      );
+    }
     this.options = options;
     this.runtime = new BrowserRuntime((node) => (node === this.node ? this.nextTimer : null));
     const self = this;
@@ -395,6 +409,7 @@ export class BrowserPlatform<App = void, Action = unknown, Snap = unknown> imple
     const initialNs = this.now();
     const cfg = {
       node,
+      serviceWorkers: o.serviceWorkers ?? "block",
       seed: req.seed.toString(),
       nowNs: initialNs.toString(),
       appOrigin: this.appOrigin(),
@@ -1763,6 +1778,17 @@ export class BrowserPlatform<App = void, Action = unknown, Snap = unknown> imple
         new SystemFailure(
           "unhooked-time",
           `${this.node ?? "(no node)"}: ${api} (${destination}) is blocked by tear (unhooked-time)`,
+        ),
+      );
+      return;
+    }
+    if (api === "serviceWorker") {
+      // No traffic happened: registration itself is refused, because a service worker would run
+      // on an unvirtualized OS thread. Name the stub opt-in for best-effort registrations.
+      this.failures.push(
+        new SystemFailure(
+          "unhooked-traffic",
+          `${this.node ?? "(no node)"}: serviceWorker register(${destination}) is blocked by tear: a service worker runs on an unvirtualized OS thread, off tear's clock (for a best-effort registration the page catches, pass serviceWorkers: "stub" to browser())`,
         ),
       );
       return;
