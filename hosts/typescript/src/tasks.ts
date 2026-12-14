@@ -15,7 +15,7 @@ export interface TaskHostSchedulerOptions extends StepSchedulerOptions {
   readonly settleHorizonMs?: number;
   /** A safety cap on scheduler quanta per `run` or `settle` (default 100 000). */
   readonly maxQuanta?: number;
-  /** How long to wait, in real milliseconds, for a picked task that is still pending (default 2000). */
+  /** How long `run()` waits, in real milliseconds, while its own work is pending and a picked task is in flight (default 2000). `settle()` never waits. */
   readonly ioDeadlineMs?: number;
 }
 
@@ -253,9 +253,9 @@ export class TaskHostScheduler implements HostScheduler {
       };
     }
     return {
-      settled: reason === "idle",
+      settled: reason !== "quanta",
       reason,
-      pendingIo: reason === "io" ? [...new Set([...this.activeLabels(), ...this.heldLabels()])] : this.heldLabels(),
+      pendingIo: this.heldLabels(),
       nextTimerNs: this.nextTimerNs(),
     };
   }
@@ -358,10 +358,10 @@ export class TaskHostScheduler implements HostScheduler {
         timerFired = true;
         continue;
       }
-      if (this.active > 0) {
+      if (this.active > 0 && this.waiters > 0 && this.tasks.size === 0 && next === null) {
         const waited = await this.waitActive();
         if (this.generation !== gen) return "teardown";
-        if (waited === "timeout") return "io";
+        if (waited === "timeout" && this.waiters > 0 && this.tasks.size === 0 && this.earliestTimer() === null) return "io";
         continue;
       }
       this.idleActivity = this.activity;
@@ -374,9 +374,10 @@ export class TaskHostScheduler implements HostScheduler {
    * Lets pending promise continuations and macrotasks run until activity settles. Tracks picked
    * tasks, in-flight `run()` work, and freshly fired timers, requiring consecutive quiet macrotasks
    * (more while work is active, bounded at `MAX_DRAIN_TURNS` so work awaiting another deferred
-   * task or timer yields back to `pump`). When nothing else can run and a picked task is still
-   * pending, `pump` waits for it up to `ioDeadlineMs` instead of reporting idle. Work waiting on
-   * real I/O outside any picked task is not seen.
+   * task or timer yields back to `pump`). When nothing else can run and `run()` is awaiting its
+   * work while a picked task is pending with no held task or timer blocking it, `pump` waits for
+   * that task up to `ioDeadlineMs` instead of reporting idle. `settle()` still reports idle
+   * immediately. Work waiting on real I/O outside any picked task is not seen.
    */
   private async drain(gen: number, timerFired: boolean): Promise<void> {
     let seen = this.activity;

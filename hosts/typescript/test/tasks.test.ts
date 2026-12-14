@@ -347,13 +347,47 @@ describe("TaskHostScheduler", () => {
     await expect(sched.run(() => stuck)).rejects.toThrow(/never-settles/);
   });
 
-  test("settle reports a picked task past the io deadline as open I/O", async () => {
-    const sched = new TaskHostScheduler({ ioDeadlineMs: 25 });
-    void sched.defer("slow-reading", () => new Promise<never>(() => {}));
+  test("settle returns idle immediately with a picked task awaiting a later gate", async () => {
+    const sched = new TaskHostScheduler();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let started = false;
+    const task = sched.defer("waiter", async () => {
+      started = true;
+      await gate;
+      return "done";
+    });
+    const began = performance.now();
     const out = await sched.settle();
-    expect(out.settled).toBe(false);
-    expect(out.reason).toBe("io");
-    expect(out.pendingIo).toContain("slow-reading");
+    expect(performance.now() - began).toBeLessThan(1_000);
+    expect(started).toBe(true);
+    expect(out).toEqual({ settled: true, reason: "idle", pendingIo: [], nextTimerNs: null });
+    open();
+    expect(await task).toBe("done");
+    expect(await sched.settle()).toEqual({ settled: true, reason: "idle", pendingIo: [], nextTimerNs: null });
+  });
+
+  test("settle returns idle immediately with a picked task awaiting a held task", async () => {
+    const sched = new TaskHostScheduler();
+    sched.hold("link:");
+    const held = sched.defer("link:delayed", () => 1);
+    void sched.defer("waiter", () => held);
+    const began = performance.now();
+    const out = await sched.settle();
+    expect(performance.now() - began).toBeLessThan(1_000);
+    expect(out).toEqual({ settled: true, reason: "idle", pendingIo: ["link:delayed"], nextTimerNs: null });
+  });
+
+  test("run fails blocked (idle) when a picked task awaits a held task", async () => {
+    const sched = new TaskHostScheduler();
+    sched.hold("link:");
+    const held = sched.defer("link:delayed", () => 1);
+    const waiter = sched.defer("waiter", () => held);
+    const began = performance.now();
+    await expect(sched.run(() => waiter)).rejects.toThrow("blocked (idle)");
+    expect(performance.now() - began).toBeLessThan(1_000);
   });
 
   test("teardown drops pending tasks and sleeps without unhandled rejections", async () => {
