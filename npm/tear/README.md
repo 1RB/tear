@@ -17,6 +17,8 @@ bun add -d @anomaly/tear-browser     # Playwright/Chromium browser() & *.tear.ts
 bun add -d @anomaly/tear-cloudflare  # Cloudflare Workers / Durable Objects emulator
 ```
 
+The `tear` bin is a Node.js launcher, so running it requires Node.js 18+ on `PATH`, even when installed with Bun. On a Bun-only machine, install the standalone `tear` binary instead (see the repository README).
+
 ## CLI usage
 
 ```sh

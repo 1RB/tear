@@ -10,8 +10,9 @@ tear doctor — check the host OS and architecture and the toolchains tear uses
 Reports the host's OS and architecture, and which of cargo, rustc, bun, node, swift, ffmpeg,
 java, adb and simctl are available (bun from TEAR_BUN, node from TEAR_NODE, ffmpeg from
 TEAR_FFMPEG, java from TEAR_JAVA, adb from TEAR_ADB and xcrun from TEAR_XCRUN when set).
-cargo, rustc and bun run Rust and TypeScript tests, hosts and property tests; node runs
-js({ engine: \"node\" }) hosts; swift runs Swift hosts and TearPBT; ffmpeg lets tear view write
+cargo, rustc and bun run Rust and TypeScript tests, hosts and property tests; node is required
+on PATH by the npm package's `tear` launcher and runs js({ engine: \"node\" }) hosts; swift
+runs Swift hosts and TearPBT; ffmpeg lets tear view write
 --video; java runs Kotlin/JVM hosts; adb is the tool you drive Android devices and emulators
 with (its `adb reverse` is the device's way back to tear's listener); simctl is the tool you
 drive iOS simulators with (macOS only, via xcrun simctl). tear itself invokes neither adb nor
@@ -236,8 +237,8 @@ fn tools() -> Vec<Tool> {
         tool(
             "node",
             from_env("TEAR_NODE", "node"),
-            "runs js({ engine: \"node\" }) hosts in deterministic systems",
-            true,
+            "required on PATH by the npm package's `tear` launcher; runs js({ engine: \"node\" }) hosts in deterministic systems",
+            false,
         ),
         tool(
             "swift",
@@ -623,6 +624,21 @@ sleep 30
         assert!(
             elapsed < Duration::from_secs(3),
             "probe took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn node_is_core_and_names_the_npm_launcher() {
+        let node = tools().into_iter().find(|t| t.name == "node").unwrap();
+        assert!(!node.optional);
+        assert!(
+            node.role.contains("npm") && node.role.contains("launcher"),
+            "node role should name the npm launcher requirement: {:?}",
+            node.role
+        );
+        assert!(
+            HELP.contains("npm") && HELP.contains("launcher"),
+            "doctor help should mention the npm launcher"
         );
     }
 

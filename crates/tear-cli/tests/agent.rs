@@ -283,7 +283,11 @@ fn doctor_and_its_json_agree() {
         );
     }
     assert_eq!(doc["toolchains"]["cargo"]["found"], true);
-    assert_eq!(doc["toolchains"]["node"]["optional"], true);
+    assert_eq!(doc["toolchains"]["node"]["optional"], false);
+    assert!(doc["toolchains"]["node"]["role"]
+        .as_str()
+        .unwrap()
+        .contains("npm"));
     assert!(text.contains("Layers:"), "{text}");
     assert_eq!(doc["layers"]["rust_hosts"]["ready"], true);
     assert_eq!(
