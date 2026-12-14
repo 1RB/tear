@@ -160,6 +160,104 @@ describe("the driver protocol", () => {
     });
   });
 
+  test("act passes raw advance and hold/release forms through unchanged", async () => {
+    const replies = await run(chat, [
+      { op: "open", seed: 1n, bug: null },
+      {
+        op: "act",
+        world: world(1, { client: { busy: true }, server: { busy: true } }),
+        actions: [
+          { env: { kind: "advance", by: { ms: 250 } } },
+          { env: { kind: "advance", by: { ms: 1.5 } } },
+          { env: { kind: "advance", by: "next" } },
+          { env: { kind: "advance", by: { ns: 5_000_000 } } },
+          { env: { kind: "advance", by: { ns: "5000000" } } },
+          { env: { kind: "advance", by: { ns: 9007199254740991 } } },
+          { env: { kind: "advance", ms: 250 } },
+          { env: { kind: "advance", ms: 1.5 } },
+          { env: { kind: "hold", from: "client", to: "server" } },
+          { env: { kind: "release", from: "client", to: "server" } },
+        ],
+      },
+    ]);
+    expect(replies[1]).toMatchObject({
+      ok: true,
+      result: {
+        commands: [
+          { env: { kind: "advance", by: { ms: 250 } } },
+          { env: { kind: "advance", by: { ms: 1.5 } } },
+          { env: { kind: "advance", by: "next" } },
+          { env: { kind: "advance", by: { ns: 5_000_000 } } },
+          { env: { kind: "advance", by: { ns: "5000000" } } },
+          { env: { kind: "advance", by: { ns: 9007199254740991 } } },
+          { env: { kind: "advance", by: { ms: 250 } } },
+          { env: { kind: "advance", by: { ms: 1.5 } } },
+          { env: { kind: "hold", link: "client>server" } },
+          { env: { kind: "release", link: "client>server" } },
+        ],
+      },
+    });
+  });
+
+  test("act rejects invalid advance shapes and malformed hold links clearly", async () => {
+    const invalidAdvance: unknown[] = [
+      { env: { kind: "advance", by: "later" } },
+      { env: { kind: "advance", by: { us: 5 } } },
+      { env: { kind: "advance", by: { ms: -1 } } },
+      { env: { kind: "advance", by: { ms: "5" } } },
+      { env: { kind: "advance", by: { ns: -1 } } },
+      { env: { kind: "advance", by: { ns: 1.5 } } },
+      { env: { kind: "advance", by: { ms: 5, ns: 5 } } },
+      { env: { kind: "advance", by: {} } },
+      { env: { kind: "advance" } },
+      { env: { kind: "advance", ms: 5, ns: 7 } },
+      { env: { kind: "advance", ms: "next" } },
+      { env: { kind: "advance", ms: { ns: 25 } } },
+      { env: { kind: "advance", by: { ns: 18446744073709551615 } } },
+      { env: { kind: "advance", by: { ns: 18446744073709551616 } } },
+      { env: { kind: "advance", by: { ms: 1e20 } } },
+      { env: { kind: "advance", by: { ms: 2e19 } } },
+    ];
+    for (const action of invalidAdvance) {
+      const replies = await run(chat, [
+        { op: "open", seed: 1n, bug: null },
+        { op: "act", world: world(1), actions: [action] },
+      ]);
+      expect(replies[1]).toMatchObject({ ok: false });
+      expect((replies[1] as { error: { message: string } }).error.message).toContain("env.advance");
+    }
+    for (const action of [
+      { env: { kind: "hold", from: "client" } },
+      { env: { kind: "hold", from: "", to: "server" } },
+      { env: { kind: "hold", link: "clientserver" } },
+      { env: { kind: "release", to: "server" } },
+    ]) {
+      const replies = await run(chat, [
+        { op: "open", seed: 1n, bug: null },
+        { op: "act", world: world(1), actions: [action] },
+      ]);
+      expect(replies[1]).toMatchObject({ ok: false });
+      expect((replies[1] as { error: { message: string } }).error.message).toContain("env.");
+    }
+  });
+
+  test("a custom act advancing by a bigint ns is a clean env.advance defect", async () => {
+    const custom = declare({
+      id: "bigint-advance",
+      hosts: { client: host },
+      choices: () => [],
+      act(w) {
+        (w.env.advance as (by: unknown) => void)({ ns: 5000000n });
+      },
+    });
+    const replies = await run(custom, [
+      { op: "open", seed: 1n, bug: null },
+      { op: "act", world: world(1), actions: [{ client: { kind: "send" } }] },
+    ]);
+    expect(replies[1]).toMatchObject({ ok: false });
+    expect((replies[1] as { error: { message: string } }).error.message).toContain("env.advance");
+  });
+
   test("a custom act sends through the world's handles and returns its commands", async () => {
     const custom = declare<ChatAction, { sent: number }, { client: ProcessHost }>({
       id: "custom",
