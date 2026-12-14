@@ -283,7 +283,7 @@ fn doctor_and_its_json_agree() {
         );
     }
     assert_eq!(doc["toolchains"]["cargo"]["found"], true);
-    assert_eq!(doc["toolchains"]["node"]["optional"], false);
+    assert_eq!(doc["toolchains"]["node"]["optional"], true);
     assert!(doc["toolchains"]["node"]["role"]
         .as_str()
         .unwrap()
