@@ -73,6 +73,8 @@ export class TaskHostScheduler implements HostScheduler {
   private settleWaiters = 0;
   private active = 0;
   private activity = 0;
+  /** Activity that marks real progress (a task finishing, deferred or picked, or a timer firing). */
+  private progress = 0;
   private idleActivity = -1;
   private generation = 0;
 
@@ -100,6 +102,7 @@ export class TaskHostScheduler implements HostScheduler {
     // A fire-and-forget task (a push, say) must not crash the host with an unhandled rejection.
     promise.catch(() => {});
     this.tasks.set(id, { id, label, run: fn, resolve: resolve as (value: unknown) => void, reject });
+    this.progress++;
     this.bump();
     return promise;
   }
@@ -252,10 +255,11 @@ export class TaskHostScheduler implements HostScheduler {
         nextTimerNs: null,
       };
     }
+    const io = reason === "io";
     return {
-      settled: reason !== "quanta",
+      settled: reason !== "quanta" && !io,
       reason,
-      pendingIo: this.heldLabels(),
+      pendingIo: io ? [...new Set([...this.activeLabels(), ...this.heldLabels()])] : this.heldLabels(),
       nextTimerNs: this.nextTimerNs(),
     };
   }
@@ -311,13 +315,23 @@ export class TaskHostScheduler implements HostScheduler {
 
   private async pump(gen: number): Promise<DriverReason> {
     let timerFired = false;
+    let stallDeadline: number | null = null;
+    let seenProgress = this.progress;
+    const clearStallOnProgress = () => {
+      if (this.progress !== seenProgress) {
+        seenProgress = this.progress;
+        stallDeadline = null;
+      }
+    };
     for (let quantum = 0; quantum < this.maxQuanta; quantum++) {
       if (this.generation !== gen) return "teardown";
       if (this.waiters === 0 && this.settleWaiters === 0) return "done";
+      clearStallOnProgress();
       await this.drain(gen, timerFired);
       timerFired = false;
       if (this.generation !== gen) return "teardown";
       if (this.waiters === 0 && this.settleWaiters === 0) return "done";
+      clearStallOnProgress();
       const runnable = [...this.tasks.values()].filter((task) => !this.isHeld(task.label));
       if (runnable.length > 0) {
         const chosen = this.steps.pick(runnable.map((task) => ({ id: task.id, label: task.label })));
@@ -325,6 +339,7 @@ export class TaskHostScheduler implements HostScheduler {
         this.tasks.delete(task.id);
         this.active++;
         this.activeTasks.set(task.id, task.label);
+        this.progress++;
         let finished = false;
         const finish = () => {
           if (finished) return;
@@ -332,6 +347,7 @@ export class TaskHostScheduler implements HostScheduler {
           if (this.generation === gen) {
             this.active = Math.max(0, this.active - 1);
             this.activeTasks.delete(task.id);
+            this.progress++;
             this.bump();
           }
         };
@@ -359,11 +375,20 @@ export class TaskHostScheduler implements HostScheduler {
         continue;
       }
       if (this.active > 0 && this.waiters > 0 && this.tasks.size === 0 && next === null) {
-        const waited = await this.waitActive();
+        clearStallOnProgress();
+        if (stallDeadline === null) stallDeadline = raw.performanceNow() + this.ioDeadlineMs;
+        const remaining = stallDeadline - raw.performanceNow();
+        if (remaining <= 0) return "io";
+        const waited = await this.waitActive(remaining);
         if (this.generation !== gen) return "teardown";
-        if (waited === "timeout" && this.waiters > 0 && this.tasks.size === 0 && this.earliestTimer() === null) return "io";
+        clearStallOnProgress();
+        if (waited === "timeout") {
+          if (stallDeadline === null) continue;
+          if (this.active > 0 && this.waiters > 0 && this.tasks.size === 0 && this.earliestTimer() === null) return "io";
+        }
         continue;
       }
+      stallDeadline = null;
       this.idleActivity = this.activity;
       return "idle";
     }
@@ -404,6 +429,7 @@ export class TaskHostScheduler implements HostScheduler {
       if (next === null || next.due > target) break;
       this.timers = this.timers.filter((timer) => timer !== next);
       if (next.due > this.clock) this.clock = next.due;
+      this.progress++;
       this.bump();
       next.resolve();
     }
@@ -424,8 +450,8 @@ export class TaskHostScheduler implements HostScheduler {
     for (const wake of waiters) wake();
   }
 
-  /** Waits for the next activity bump or `ioDeadlineMs`, whichever comes first. */
-  private async waitActive(): Promise<"changed" | "timeout"> {
+  /** Waits for the next activity bump or `ms`, whichever comes first. */
+  private async waitActive(ms: number): Promise<"changed" | "timeout"> {
     let wake!: () => void;
     const changed = new Promise<"changed">((resolve) => {
       wake = () => resolve("changed");
@@ -437,7 +463,7 @@ export class TaskHostScheduler implements HostScheduler {
       timer = raw.setTimeout(() => {
         timedOut = true;
         resolve("timeout");
-      }, this.ioDeadlineMs);
+      }, ms);
     });
     try {
       await Promise.race([changed, deadline]);

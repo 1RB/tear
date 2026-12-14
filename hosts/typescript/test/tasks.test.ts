@@ -347,6 +347,43 @@ describe("TaskHostScheduler", () => {
     await expect(sched.run(() => stuck)).rejects.toThrow(/never-settles/);
   });
 
+  test("settle joining a run whose picked task hits the io deadline reports io unsettled", async () => {
+    const sched = new TaskHostScheduler({ ioDeadlineMs: 100 });
+    const stuck = sched.defer("stuck", () => new Promise<never>(() => {}));
+    const began = performance.now();
+    const running = sched.run(() => stuck);
+    const settling = sched.settle();
+    const [runErr, out] = await Promise.all([
+      running.then(
+        () => null,
+        (err: unknown) => err,
+      ),
+      settling,
+    ]);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(90);
+    expect(runErr).toBeInstanceOf(Error);
+    expect((runErr as Error).message).toContain("blocked (io) after 100 ms: active: stuck");
+    expect(out).toEqual({ settled: false, reason: "io", pendingIo: ["stuck"], nextTimerNs: null });
+  });
+
+  test("run's io wait deadline is not reset by activity from another run", async () => {
+    const sched = new TaskHostScheduler({ ioDeadlineMs: 200 });
+    const stuck = sched.defer("stuck", () => new Promise<never>(() => {}));
+    const began = performance.now();
+    const slow = sched.run(() => stuck);
+    // A peer run settling on a real timer bumps activity partway through the stall.
+    const peer = sched.run(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+    const err = await slow.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    const elapsed = performance.now() - began;
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain("blocked (io) after 200 ms: active: stuck");
+    expect(elapsed).toBeLessThan(320);
+    await peer;
+  });
+
   test("settle returns idle immediately with a picked task awaiting a later gate", async () => {
     const sched = new TaskHostScheduler();
     let open!: () => void;
