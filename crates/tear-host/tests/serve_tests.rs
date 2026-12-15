@@ -1525,6 +1525,199 @@ fn each_reply_carries_the_scheduling_decisions_it_made() {
     assert_eq!(log.decisions[0].runnable, vec!["3", "4"]);
 }
 
+struct TurnSchedApp {
+    sched: Mutex<tear_host::StepScheduler>,
+    settle_tasks: Mutex<Vec<&'static str>>,
+}
+
+struct TurnSchedHost;
+
+fn pick_ids(app: &TurnSchedApp, ids: &[&'static str]) -> String {
+    let tasks: Vec<tear_host::Task> = ids.iter().map(|id| tear_host::Task::new(*id)).collect();
+    let index = app.sched.lock().unwrap().pick(&tasks);
+    tasks[index].id.clone()
+}
+
+impl Host for TurnSchedHost {
+    type App = TurnSchedApp;
+    type Action = String;
+    type Reply = String;
+    type Snap = ();
+
+    fn open(&self, _ctx: &HostCtx) -> Result<TurnSchedApp, Failure> {
+        Ok(TurnSchedApp {
+            sched: Mutex::new(tear_host::StepScheduler::default()),
+            settle_tasks: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn act(
+        &self,
+        app: &mut TurnSchedApp,
+        action: String,
+        _ctx: &HostCtx,
+    ) -> Result<String, Failure> {
+        let (act_tasks, settle_tasks): (&[&'static str], &[&'static str]) = match action.as_str() {
+            "replay" => (&["1", "2"], &["1", "3"]),
+            "pct" => (&["1", "2", "3"], &["2", "3"]),
+            "fresh" => (&["1", "3"], &["1", "2"]),
+            _ => (&["1", "2"], &["1", "2"]),
+        };
+        *app.settle_tasks.lock().unwrap() = settle_tasks.to_vec();
+        Ok(pick_ids(app, act_tasks))
+    }
+
+    fn settle(&self, app: &mut TurnSchedApp, _ctx: &HostCtx) -> Result<(), String> {
+        let ids = app.settle_tasks.lock().unwrap().clone();
+        if !ids.is_empty() {
+            pick_ids(app, &ids);
+        }
+        Ok(())
+    }
+
+    fn scheduler<'a>(
+        &'a self,
+        app: &'a TurnSchedApp,
+    ) -> Option<&'a Mutex<tear_host::StepScheduler>> {
+        Some(&app.sched)
+    }
+}
+
+struct TurnSchedTest;
+
+impl Test for TurnSchedTest {
+    type State = ();
+    type Action = String;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "turn-sched".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", TurnSchedHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<String>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: String) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+}
+
+fn turn_with(now_ns: u64, runtime: Option<Schedule>) -> Request {
+    Request::Turn {
+        node: "app".into(),
+        now_ns,
+        body: tear_protocol::TurnBody::Timers,
+        schedules: StepSchedules {
+            platform: None,
+            runtime,
+            db: None,
+        },
+    }
+}
+
+#[test]
+fn a_replays_turn_keeps_the_acts_demotions_and_a_new_step_resets_them() {
+    let replay = Schedule::Replay {
+        replay: vec![tear_host::ReplayDecision {
+            at: 0,
+            pick: 1,
+            among: None,
+            nth: None,
+        }],
+        calls: None,
+    };
+    let empty_replay = Schedule::Replay {
+        replay: Vec::new(),
+        calls: None,
+    };
+    let input = script(&[
+        (1, open_req(1, "turn-sched", None)),
+        (2, act_with(T0, json!("replay"), Some(replay))),
+        (3, reply(T0)),
+        (4, turn_with(T0, Some(empty_replay.clone()))),
+        (5, act_with(T0, json!("fresh"), Some(empty_replay))),
+        (6, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(TurnSchedTest)], input));
+    assert_eq!(
+        result(&replies[1]),
+        json!("2"),
+        "the act picked the demoted leader"
+    );
+    let log = &replies[3].decisions.runtime;
+    assert_eq!(
+        log.decisions.len(),
+        1,
+        "the turn carries only its own decision"
+    );
+    assert_eq!(log.decisions[0].runnable, vec!["3", "1"]);
+    assert_eq!(log.decisions[0].pick, 0);
+    assert_eq!(
+        result(&replies[4]),
+        json!("1"),
+        "a new step resets the demotions"
+    );
+}
+
+#[test]
+fn pct_continuation_keeps_the_acts_change_points_across_the_turn_and_a_new_step_resets_them() {
+    let act_schedule = Schedule::Strategy {
+        strategy: tear_host::ScheduleKind::Pct,
+        seed: 6,
+        depth: Some(2),
+        points: Some(2),
+        calls: None,
+    };
+    let turn_schedule = Schedule::Strategy {
+        strategy: tear_host::ScheduleKind::Pct,
+        seed: 6,
+        depth: Some(2),
+        points: Some(8),
+        calls: None,
+    };
+    let input = script(&[
+        (1, open_req(1, "turn-sched", None)),
+        (2, act_with(T0, json!("pct"), Some(act_schedule.clone()))),
+        (3, reply(T0)),
+        (4, turn_with(T0, Some(turn_schedule))),
+        (5, act_with(T0, json!("pct"), Some(act_schedule))),
+        (6, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(TurnSchedTest)], input));
+    assert_eq!(
+        result(&replies[1]),
+        json!("3"),
+        "change point 0 picks the third task"
+    );
+    let log = &replies[3].decisions.runtime;
+    assert_eq!(
+        log.decisions.len(),
+        1,
+        "the turn carries only its own decision"
+    );
+    assert_eq!(log.decisions[0].runnable, vec!["2", "3"]);
+    assert_eq!(
+        log.decisions[0].pick, 0,
+        "point 1 is not the act's change point"
+    );
+    assert_eq!(
+        result(&replies[4]),
+        json!("3"),
+        "a new step draws change point 0 again"
+    );
+}
+
 struct BusyTest;
 
 impl Test for BusyTest {

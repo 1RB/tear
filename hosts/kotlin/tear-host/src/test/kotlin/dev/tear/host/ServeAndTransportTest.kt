@@ -8,6 +8,10 @@ import dev.tear.host.json.JsonValue
 import dev.tear.host.json.jsonInt
 import dev.tear.host.json.jsonObj
 import dev.tear.host.json.jsonStr
+import dev.tear.host.schedule.Schedule
+import dev.tear.host.schedule.ScheduleKind
+import dev.tear.host.schedule.StepScheduler
+import dev.tear.host.schedule.Task
 import dev.tear.host.wire.TestInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,6 +126,45 @@ class ServeAndTransportTest {
         override fun state(): Int = 0
         override fun choices(w: World<Int>): List<Choice> = listOf(Choice.Exact(dev.tear.host.json.JsonNull))
         override fun act(w: World<Int>, action: JsonValue) {}
+    }
+
+    /** A host whose scheduler picks tasks in act and turn, so a step's continuation is visible. */
+    private class ScheduledTurnApp : TearHostApp {
+        private val sched = StepScheduler()
+        private var settleTasks: List<String> = emptyList()
+
+        override fun scheduler(): StepScheduler = sched
+
+        override fun act(action: JsonValue): JsonValue {
+            val mode = (action as JsonString).value
+            val (actTasks, settle) = when (mode) {
+                "replay" -> listOf("1", "2") to listOf("1", "3")
+                "pct" -> listOf("1", "2", "3") to listOf("2", "3")
+                "fresh" -> listOf("1", "3") to listOf("1", "2")
+                else -> listOf("1", "2") to listOf("1", "2")
+            }
+            settleTasks = settle
+            return jsonStr(pick(actTasks))
+        }
+
+        override fun settle() {
+            if (settleTasks.isNotEmpty()) pick(settleTasks)
+        }
+
+        private fun pick(ids: List<String>): String {
+            val tasks = ids.map { Task(id = it) }
+            return tasks[sched.pick(tasks)].id
+        }
+    }
+
+    private class ScheduledTurnTest : TearTest<Int> {
+        override fun info(): TestInfo = TestInfo(id = "scheduled-turn", hosts = listOf("client"))
+        override fun hosts(): Map<String, (HostCtx) -> TearHostApp> = mapOf("client" to { _ -> ScheduledTurnApp() })
+        override fun state(): Int = 0
+        override fun choices(w: World<Int>): List<Choice> = emptyList()
+        override fun act(w: World<Int>, action: JsonValue) {
+            w.send("client", action)
+        }
     }
 
     /**
@@ -338,6 +381,99 @@ class ServeAndTransportTest {
         peer.send("""{"v":4,"id":5,"op":"act","node":"client","nowNs":"0","action":{"inc":1},"schedules":{}}""")
         val acted = json(peer.next())
         assertTrue("the act after check opened a new step: " + acted, acted.bool("ok"))
+
+        close(peer, id = 6)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun aReplaysTurnThroughServeKeepsTheActsDemotionsAndANewStepResetsThem() {
+        val peer = Peer(listOf(ScheduledTurnTest()))
+        described(peer)
+        open(peer, id = 2)
+        peer.send(
+            """{"v":4,"id":3,"op":"act","node":"client","nowNs":"0","action":"replay",""" +
+                """"schedules":{"runtime":{"replay":[{"at":0,"pick":1}]}}}""",
+        )
+        val acted = json(peer.next())
+        assertTrue("act failed: " + acted, acted.bool("ok"))
+        assertEquals(jsonStr("2"), acted.entries["result"])
+
+        peer.send(
+            """{"v":4,"id":4,"op":"turn","node":"client","nowNs":"0","timers":true,""" +
+                """"schedules":{"runtime":{"replay":[]}}}""",
+        )
+        val turned = json(peer.next())
+        assertTrue("turn failed: " + turned, turned.bool("ok"))
+        val runtime = (turned.entries["decisions"] as JsonObject).entries["runtime"] as JsonObject
+        val decisions = (runtime.entries["decisions"] as dev.tear.host.json.JsonArray).items
+        assertEquals(1, decisions.size)
+        val decision = decisions[0] as JsonObject
+        assertEquals(jsonInt(0), decision.entries["pick"])
+        assertEquals(
+            listOf("3", "1"),
+            (decision.entries["runnable"] as dev.tear.host.json.JsonArray).items.map {
+                (it as JsonString).value
+            },
+        )
+
+        peer.send(
+            """{"v":4,"id":5,"op":"act","node":"client","nowNs":"0","action":"fresh",""" +
+                """"schedules":{"runtime":{"replay":[]}}}""",
+        )
+        val fresh = json(peer.next())
+        assertTrue("fresh act failed: " + fresh, fresh.bool("ok"))
+        assertEquals("a new step resets the demotions", jsonStr("1"), fresh.entries["result"])
+
+        close(peer, id = 6)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun pctContinuationThroughServeKeepsTheActsChangePointsAndANewStepResetsThem() {
+        val peer = Peer(listOf(ScheduledTurnTest()))
+        described(peer)
+        open(peer, id = 2)
+        val actSchedule = """{"runtime":{"strategy":"pct","seed":"6","depth":2,"points":2}}"""
+        peer.send(
+            """{"v":4,"id":3,"op":"act","node":"client","nowNs":"0","action":"pct",""" +
+                """"schedules":$actSchedule}""",
+        )
+        val acted = json(peer.next())
+        assertTrue("act failed: " + acted, acted.bool("ok"))
+        assertEquals(jsonStr("3"), acted.entries["result"])
+
+        peer.send(
+            """{"v":4,"id":4,"op":"turn","node":"client","nowNs":"0","timers":true,""" +
+                """"schedules":{"runtime":{"strategy":"pct","seed":"6","depth":2,"points":8}}}""",
+        )
+        val turned = json(peer.next())
+        assertTrue("turn failed: " + turned, turned.bool("ok"))
+        val runtime = (turned.entries["decisions"] as JsonObject).entries["runtime"] as JsonObject
+        val decisions = (runtime.entries["decisions"] as dev.tear.host.json.JsonArray).items
+        assertEquals(1, decisions.size)
+        val decision = decisions[0] as JsonObject
+        assertEquals(
+            "point 1 is not the act's change point",
+            jsonInt(0),
+            decision.entries["pick"],
+        )
+        assertEquals(
+            listOf("2", "3"),
+            (decision.entries["runnable"] as dev.tear.host.json.JsonArray).items.map {
+                (it as JsonString).value
+            },
+        )
+
+        peer.send(
+            """{"v":4,"id":5,"op":"act","node":"client","nowNs":"0","action":"pct",""" +
+                """"schedules":$actSchedule}""",
+        )
+        val fresh = json(peer.next())
+        assertTrue("fresh act failed: " + fresh, fresh.bool("ok"))
+        assertEquals("a new step draws change point 0 again", jsonStr("3"), fresh.entries["result"])
 
         close(peer, id = 6)
         peer.endInput()

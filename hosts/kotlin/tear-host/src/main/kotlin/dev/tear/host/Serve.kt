@@ -318,7 +318,7 @@ internal class GenericTrial<S>(
         prepare(calls, nowNs, false)
         recorder.end()
         drainTimers()
-        beginSchedulers(schedule)
+        beginSchedulers(schedule, continuation = true)
         settleHosts()
         changedSinceObserve = true
     }
@@ -564,13 +564,13 @@ internal class GenericTrial<S>(
         return JsonObject(values)
     }
 
-    private fun beginSchedulers(schedule: Schedule?) {
+    private fun beginSchedulers(schedule: Schedule?, continuation: Boolean = false) {
         reportedDecisions = 0
         reportedForced = 0uL
         for ((name, _) in entries) {
             val app = apps[name] ?: continue
             val scheduler: StepScheduler = app.scheduler() ?: continue
-            scheduler.begin(schedule)
+            scheduler.begin(schedule, continuation)
         }
     }
 

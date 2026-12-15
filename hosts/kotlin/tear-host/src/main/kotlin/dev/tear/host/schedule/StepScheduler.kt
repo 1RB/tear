@@ -71,9 +71,37 @@ class StepScheduler(
     private val decisions = ArrayList<ScheduleDecision>()
     private val labels = LinkedHashMap<String, String>()
     private var forced: ULong = 0uL
+    private var totalChoices: ULong = 0uL
 
-    /** Starts a step with tear's schedule (`null`: the default order). */
-    fun begin(schedule: Schedule?) {
+    /**
+     * Starts a request with tear's schedule (`null`: the default order). A step has several
+     * requests, its act and then its turn; the turn is a `continuation`. A continuation keeps
+     * the step's demotions, so a replay's turn orders its statements as the recorded one did,
+     * and under the same strategy it also keeps the PCT change points, choice counter and PRNG:
+     * the turn must not re-apply a change point the act already spent. Only the request's own
+     * decision log starts over. The engine's `points` estimate may grow between the act and the
+     * turn; that is the same step, so a continuation never compares it.
+     */
+    fun begin(schedule: Schedule?, continuation: Boolean = false) {
+        if (continuation) {
+            val current = this.schedule as? Schedule.Strategy
+            val next = schedule as? Schedule.Strategy
+            if (current != null && next != null && current.strategy == next.strategy) {
+                this.schedule = schedule
+                decisions.clear()
+                labels.clear()
+                forced = 0uL
+                return
+            }
+            val savedDemoted = ArrayList(demoted)
+            reset(schedule)
+            demoted.addAll(savedDemoted)
+            return
+        }
+        reset(schedule)
+    }
+
+    private fun reset(schedule: Schedule?) {
         this.schedule = null
         rng = null
         changePoints.clear()
@@ -83,6 +111,7 @@ class StepScheduler(
         decisions.clear()
         labels.clear()
         forced = 0uL
+        totalChoices = 0uL
 
         val strategy = schedule as? Schedule.Strategy
         if (strategy != null) {
@@ -139,7 +168,8 @@ class StepScheduler(
         val key = names.sorted()
         val nth = (occurrences[key] ?: 0) + 1
         occurrences[key] = nth
-        val point = decisions.size
+        val point = totalChoices
+        totalChoices += 1uL
         var index = 0
 
         when (val active = schedule) {
@@ -150,7 +180,7 @@ class StepScheduler(
                     index = resolveLabel(active.replay[byLabel], names)
                 } else {
                     val byIndex = active.replay.indices.firstOrNull { i ->
-                        !used[i] && active.replay[i].among == null && active.replay[i].at == point
+                        !used[i] && active.replay[i].among == null && active.replay[i].at.toULong() == point
                     }
                     if (byIndex != null) {
                         used[byIndex] = true
@@ -167,7 +197,7 @@ class StepScheduler(
                         }
                     }
                     ScheduleKind.PCT -> {
-                        if (changePoints.contains(point.toULong())) {
+                        if (changePoints.contains(point)) {
                             index = 1 + random.below((n - 1).toULong()).toInt()
                         }
                     }

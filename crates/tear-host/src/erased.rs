@@ -271,8 +271,8 @@ impl<T: Test> Trial<T> {
             .min()
     }
 
-    /// Begins the step's schedule on every host that has one.
-    fn begin_schedule(&self, schedule: Option<Schedule>) {
+    /// Begins or continues a request's schedule on every host that has one.
+    fn begin_schedule(&self, schedule: Option<Schedule>, continuation: bool) {
         for entry in &self.entries {
             let Some(app) = self.apps.get(&entry.name) else {
                 continue;
@@ -281,7 +281,7 @@ impl<T: Test> Trial<T> {
                 scheduler
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .begin(schedule.clone());
+                    .begin_with_continuation(schedule.clone(), continuation);
             }
         }
     }
@@ -458,7 +458,7 @@ impl<T: Test> ErasedTest for T {
         }
         let recorded = std::mem::take(&mut *trial.recorder.commands.borrow_mut());
         check_command_order(&recorded, false)?;
-        trial.begin_schedule(schedule);
+        trial.begin_schedule(schedule, false);
         let mut replies = Vec::new();
         let mut commands = Vec::new();
         for item in recorded {
@@ -524,7 +524,7 @@ impl<T: Test> ErasedTest for T {
         }
         let recorded = std::mem::take(&mut *trial.recorder.commands.borrow_mut());
         check_command_order(&recorded, true)?;
-        trial.begin_schedule(schedule);
+        trial.begin_schedule(schedule, false);
         let mut sends: Vec<(usize, String, Value, String)> = Vec::new();
         let mut commands = Vec::new();
         for (index, item) in recorded.into_iter().enumerate() {
@@ -625,7 +625,7 @@ impl<T: Test> ErasedTest for T {
         let trial = trial_mut::<T>(trial);
         trial.prepare(request);
         trial.recorder.finish();
-        trial.begin_schedule(schedule);
+        trial.begin_schedule(schedule, true);
         trial.settle_hosts()
     }
 
