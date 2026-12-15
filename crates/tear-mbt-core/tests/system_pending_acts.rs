@@ -387,9 +387,54 @@ fn a_held_message_does_not_excuse_a_send_pending_at_the_end() {
     assert_eq!(replay_failure.0.operator, "pending-act:app:held");
     assert_eq!(
         replay.steps[0].failures,
-        vec![message],
+        vec![message.clone()],
         "the replayed end-of-trial pending act keeps its step failure"
     );
+
+    {
+        let sys = system();
+        let mut stepper = SystemStepper::new(&sys, &rc, 1);
+        let mut hosts = Held::default();
+        let booted = loop {
+            match stepper.next() {
+                StepNext::Need(need) => stepper.report(hosts.answer(need)),
+                StepNext::Booted(booted) => break booted,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert!(booted.failure.is_none(), "{:?}", booted.failure);
+        stepper.send(StepCommand::Step {
+            choice: 0,
+            frame: None,
+        });
+        let stepped = loop {
+            match stepper.next() {
+                StepNext::Need(need) => stepper.report(hosts.answer(need)),
+                StepNext::Stepped(stepped) => break stepped,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        let stepped_failure = stepped
+            .failure
+            .expect("the stepper sees the end-of-trial pending act");
+        assert_eq!(
+            stepped_failure.origin("pending").operator,
+            "pending-act:app:held"
+        );
+        assert_eq!(
+            stepped.step.failures,
+            vec![message],
+            "the stepper reports the end-of-trial pending act on the last step"
+        );
+        stepper.send(StepCommand::Close);
+        loop {
+            match stepper.next() {
+                StepNext::Need(need) => stepper.report(hosts.answer(need)),
+                StepNext::Closed => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
 
     let rc = SystemRunConfig {
         allow_pending: true,

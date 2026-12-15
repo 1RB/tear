@@ -2416,9 +2416,6 @@ async fn run_stepper(
                 failure = Some(*f);
             }
         }
-        if let Some(failure) = &failure {
-            trial.fill_step_failures(&mut step, failure);
-        }
         let next = if failure.is_none() && !trial.masked_clean && !trial.stop_batch {
             match trial.driver_choices(&snapshots).await {
                 Ok(choices) => choices,
@@ -2430,6 +2427,14 @@ async fn run_stepper(
         } else {
             Vec::new()
         };
+        if next.is_empty() && failure.is_none() && !trial.masked_clean && !trial.stop_batch {
+            if let Err(f) = trial.check_pending(true) {
+                failure = Some(*f);
+            }
+        }
+        if let Some(failure) = &failure {
+            trial.fill_step_failures(&mut step, failure);
+        }
         wires = next;
         index += 1;
         let token = encode_token(
