@@ -1443,6 +1443,70 @@ fn choices_act_reply_and_check_see_the_step_being_performed() {
 }
 
 // ---------------------------------------------------------------------------
+// Send ids are unique for the whole trial
+// ---------------------------------------------------------------------------
+
+struct SendIdTest;
+
+impl Test for SendIdTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "send-ids".into(),
+            hosts: vec!["app".into()],
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", NullHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        vec![Choice::exact(Value::Null)]
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+
+    fn reply(&self, w: &mut World<'_, ()>, sent: &Sent, _reply: Value) -> Result<(), Failure> {
+        w.emit("sent", json!({ "id": sent.id }));
+        Ok(())
+    }
+}
+
+#[test]
+fn send_ids_are_unique_across_steps() {
+    let input = script(&[
+        (1, open_req(1, "send-ids", None)),
+        (2, choices(T0)),
+        (3, act(T0, json!({ "kind": "first" }))),
+        (4, reply(T0)),
+        (5, choices(T0)),
+        (6, act(T0, json!({ "kind": "second" }))),
+        (7, reply(T0)),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(SendIdTest)], input));
+    let sent_id = |reply: &Reply| -> String {
+        let event = reply
+            .events
+            .iter()
+            .find(|event| event.name == "sent")
+            .unwrap();
+        let data: Value = serde_json::from_str(event.data.as_deref().unwrap().get()).unwrap();
+        data["id"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(sent_id(&replies[3]), "app#1");
+    assert_eq!(sent_id(&replies[6]), "app#2");
+}
+
+// ---------------------------------------------------------------------------
 // A failing check carries its assertion
 // ---------------------------------------------------------------------------
 

@@ -5,6 +5,7 @@ import dev.tear.host.json.JsonParser
 import dev.tear.host.json.JsonValue
 import dev.tear.host.json.jsonInt
 import dev.tear.host.json.jsonObj
+import dev.tear.host.json.jsonStr
 import dev.tear.host.wire.TestInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,6 +85,25 @@ class ServeAndTransportTest {
             // choices began; it must not become a new step.
             expect(w.step, "step-after-check").toEqual(jsonInt(1))
             w.send("client", action)
+        }
+    }
+
+    /** A test that records each reply's send id, to check they stay unique across steps. */
+    private class SendIdTest : TearTest<Int> {
+        override fun info(): TestInfo = TestInfo(id = "send-ids", hosts = listOf("client"))
+
+        override fun hosts(): Map<String, (HostCtx) -> TearHostApp> = mapOf("client" to { _ -> CounterApp() })
+
+        override fun state(): Int = 0
+
+        override fun choices(w: World<Int>): List<Choice> = listOf(Choice.Exact(jsonInt(1)))
+
+        override fun act(w: World<Int>, action: JsonValue) {
+            w.send("client", action)
+        }
+
+        override fun reply(w: World<Int>, sent: Sent, reply: JsonValue) {
+            w.emit("sent", jsonObj("id" to jsonStr(sent.id)))
         }
     }
 
@@ -245,6 +265,35 @@ class ServeAndTransportTest {
         assertTrue("the act after check opened a new step: " + acted, acted.bool("ok"))
 
         close(peer, id = 6)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun sendIdsAreUniqueAcrossSteps() {
+        val peer = Peer(listOf(SendIdTest()))
+        described(peer)
+        open(peer, id = 2)
+
+        for ((round, id) in listOf(1 to "client#1", 2 to "client#2")) {
+            val baseId = 2 + round * 3
+            peer.send("""{"v":4,"id":$baseId,"op":"choices","nowNs":"0","calls":[]}""")
+            val chosen = json(peer.next())
+            assertTrue("choices failed: " + chosen, chosen.bool("ok"))
+            peer.send(
+                """{"v":4,"id":${baseId + 1},"op":"act","node":"client","nowNs":"0","action":{"inc":1},"schedules":{}}""",
+            )
+            val acted = json(peer.next())
+            assertTrue("act failed: " + acted, acted.bool("ok"))
+            peer.send("""{"v":4,"id":${baseId + 2},"op":"reply","node":"client","nowNs":"0","calls":[]}""")
+            val replied = json(peer.next())
+            assertTrue("reply failed: " + replied, replied.bool("ok"))
+            val events = replied.entries["events"] as dev.tear.host.json.JsonArray
+            val data = (events.items[0] as JsonObject).entries["data"] as JsonObject
+            assertEquals("round $round", id, (data.entries["id"] as dev.tear.host.json.JsonString).value)
+        }
+
+        close(peer, id = 12)
         peer.endInput()
         peer.awaitExit()
     }
