@@ -186,6 +186,16 @@ function count(name: string, n: number): number {
   return n;
 }
 
+/** A counterexample value limit option: a non-negative safe integer (0 = no limit). */
+function maxValueCharsOption(raw: number): number {
+  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new RangeError(
+      "Invalid maxValueChars '" + String(raw) + "': expected a non-negative integer (0 = no limit)",
+    );
+  }
+  return raw;
+}
+
 /** A time limit option: `null` (none) or a non-negative number of milliseconds. */
 function limitMs(name: string, ms: number | null): number | null {
   if (ms !== null && (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0)) {
@@ -274,6 +284,9 @@ export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig 
     }
   }
 
+  const optionMaxValueChars =
+    opts.maxValueChars === undefined ? undefined : maxValueCharsOption(opts.maxValueChars);
+
   return {
     testName,
     testId,
@@ -295,6 +308,6 @@ export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig 
     showStats: envStats || Boolean(opts.showStats),
     suppressedChecks: new Set(opts.suppressHealthChecks ?? []),
     testCommand,
-    maxValueChars: parseMaxValueChars(env.PBT_MAX_VALUE_CHARS) ?? opts.maxValueChars,
+    maxValueChars: parseMaxValueChars(env.PBT_MAX_VALUE_CHARS) ?? optionMaxValueChars,
   };
 }

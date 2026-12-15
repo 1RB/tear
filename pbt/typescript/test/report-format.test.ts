@@ -51,6 +51,28 @@ describe("counterexample printing (§12.2)", () => {
     expect(() => parseMaxValueChars("1e3")).toThrow("PBT_MAX_VALUE_CHARS");
   });
 
+  test("rejects invalid maxValueChars options like PBT_MAX_VALUE_CHARS", () => {
+    let ran = 0;
+    const prop = property(gen.bool(), () => {
+      ran += 1;
+    });
+    const badValues: unknown[] = [1.5, Number.NaN, -1, Number.POSITIVE_INFINITY, "3"];
+    for (const bad of badValues) {
+      expect(() =>
+        prop.check({
+          seed: 1n,
+          maxRuns: 1,
+          failureDir: "none",
+          env: {},
+          maxValueChars: bad as number,
+        }),
+      ).toThrow(RangeError);
+    }
+    expect(ran).toBe(0);
+    expect(prop.check({ seed: 1n, maxRuns: 1, failureDir: "none", env: {}, maxValueChars: 0 }).runs).toBe(1);
+    expect(prop.check({ seed: 1n, maxRuns: 1, failureDir: "none", env: {}, maxValueChars: 5 }).runs).toBe(1);
+  });
+
   test("prints Dates, URLs, RegExps and Errors as readable values", () => {
     expect(formatValue(new Date("2020-01-01T00:00:00.000Z"))).toBe("2020-01-01T00:00:00.000Z");
     expect(formatValue(new Date(NaN))).toBe("Invalid Date");
