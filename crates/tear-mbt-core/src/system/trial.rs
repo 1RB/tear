@@ -1738,6 +1738,10 @@ pub(crate) async fn run_trial(
                         phase: "choices".to_owned(),
                         message,
                     });
+                    // A stale replay keeps the recorded tape as its token: frames holds only
+                    // what this trial applied, so encoding it would drop the part that did not
+                    // fit and the returned token could pass on replay.
+                    out_frames.clone_from(&frames);
                     break;
                 }
             }
@@ -2249,12 +2253,21 @@ async fn run_stepper(
             }
         };
         let Some((trace_step, mut step_frame)) = drawn else {
+            let is_stale = stale.is_some();
             let message = stale.unwrap_or_else(|| "choice is out of range".to_owned());
+            // A stale stepper token includes the failing frame the Step command supplied, so
+            // replaying it reports the same stale failure at the same step.
+            let mut token_steps = frames.clone();
+            if is_stale {
+                if let Some(frame) = &frame {
+                    token_steps.push(frame.clone());
+                }
+            }
             let token = encode_token(
                 seed,
                 &Tape::Stateful(StatefulTape {
                     header,
-                    steps: frames.clone(),
+                    steps: token_steps,
                 }),
             );
             cmd = yielded(
