@@ -208,6 +208,19 @@ function limitMs(name: string, ms: number | null): number | null {
   return ms;
 }
 
+/**
+ * Drops explicit `undefined` option properties so merging options never clobbers a previously
+ * configured default with an absent value.
+ */
+export function definedPropertyOptions(opts: PropertyOptions | undefined): PropertyOptions {
+  if (opts === undefined) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(opts)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out as PropertyOptions;
+}
+
 export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig {
   const env = opts.env ?? process.env;
   const envProfile = env.PBT_PROFILE?.trim() || undefined;

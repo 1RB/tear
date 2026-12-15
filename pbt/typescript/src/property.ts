@@ -1,6 +1,6 @@
 import { type PropContext } from "./engine/context.ts";
 import { validateCoverage } from "./engine/coverage.ts";
-import { type PropertyOptions } from "./engine/profile.ts";
+import { type PropertyOptions, definedPropertyOptions } from "./engine/profile.ts";
 import { type PropertyReport } from "./engine/run-report.ts";
 import {
   type PinnedExample,
@@ -81,8 +81,15 @@ export class Property<Args extends unknown[], Ret = void> {
    * Return a new Property with merged configuration defaults (overridden by PBT_* env vars).
    */
   withOptions(opts: PropertyOptions): Property<Args, Ret> {
-    const cover = opts.cover ? { ...this.baseOptions.cover, ...opts.cover } : this.baseOptions.cover;
-    return new Property(this.gens, this.fn, this.examples, { ...this.baseOptions, ...opts, cover });
+    const defined = definedPropertyOptions(opts);
+    const cover = defined.cover
+      ? { ...this.baseOptions.cover, ...defined.cover }
+      : this.baseOptions.cover;
+    return new Property(this.gens, this.fn, this.examples, {
+      ...this.baseOptions,
+      ...defined,
+      cover,
+    });
   }
 
   /**

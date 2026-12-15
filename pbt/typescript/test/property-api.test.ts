@@ -115,6 +115,33 @@ describe("checkProperty options", () => {
 });
 
 describe("Public API, environment variables, async properties & failure DB lifecycle", () => {
+  test("explicit undefined options do not clobber withOptions defaults", () => {
+    const prop = property(gen.constant(1), () => {
+      throw new Error("boom");
+    }).withOptions({ testFile: "tests/base.test.ts", title: "base" });
+    const fail = (p: typeof prop): PropertyFailureError => {
+      try {
+        p.check({
+          seed: 1n,
+          maxRuns: 1,
+          failureDir: "none",
+          env: {},
+          testFile: undefined,
+          title: undefined,
+        });
+      } catch (err) {
+        if (err instanceof PropertyFailureError) return err;
+        throw err;
+      }
+      throw new Error("expected the property to fail");
+    };
+    for (const p of [prop, prop.withOptions({ testFile: undefined, title: undefined })]) {
+      const err = fail(p);
+      expect(err.message).toContain('✗ property › default "base"');
+      expect(decodeToken(err.token!).identity?.file).toBe("tests/base.test.ts");
+    }
+  });
+
   test("a fulfilled promise from another realm cannot satisfy an xfail example", async () => {
     const resolved: Promise<void> = runInNewContext("Promise.resolve()");
     const options = { seed: 1n, maxRuns: 2, failureDir: "none", env: {} };
