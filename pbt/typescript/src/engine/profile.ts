@@ -216,7 +216,16 @@ export function definedPropertyOptions(opts: PropertyOptions | undefined): Prope
   if (opts === undefined) return {};
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(opts)) {
-    if (value !== undefined) out[key] = value;
+    if (value === undefined) continue;
+    if (key === "cover" && typeof value === "object" && value !== null) {
+      const cover: Record<string, number> = {};
+      for (const [label, minPercent] of Object.entries(value as Record<string, number | undefined>)) {
+        if (minPercent !== undefined) cover[label] = minPercent;
+      }
+      out[key] = cover;
+    } else {
+      out[key] = value;
+    }
   }
   return out as PropertyOptions;
 }

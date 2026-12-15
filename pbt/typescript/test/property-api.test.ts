@@ -142,6 +142,21 @@ describe("Public API, environment variables, async properties & failure DB lifec
     }
   });
 
+  test("explicit undefined cover entries do not clobber withOptions cover defaults", () => {
+    const prop = property(gen.constant(1), (_x, cx) => {
+      cx.collect("a");
+    }).withOptions({ cover: { a: 50 } });
+    const report = prop.check({
+      seed: 1,
+      maxRuns: 10,
+      failureDir: "none",
+      env: {},
+      cover: { a: undefined } as unknown as Record<string, number>,
+    });
+    expect(report.coverage).toHaveLength(1);
+    expect(report.coverage[0]).toMatchObject({ label: "a", minPercent: 50, status: "met" });
+  });
+
   test("a fulfilled promise from another realm cannot satisfy an xfail example", async () => {
     const resolved: Promise<void> = runInNewContext("Promise.resolve()");
     const options = { seed: 1n, maxRuns: 2, failureDir: "none", env: {} };

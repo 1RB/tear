@@ -323,7 +323,7 @@ export function executePlainProperty<Args extends unknown[]>(
   if (cfg.replayToken !== null && cfg.replayFromEnv) {
     claimReplayToken(cfg.replayToken, cfg.testId, cfg.testFile);
   }
-  const coverage = validateCoverage({ ...spec.baseOptions.cover, ...opts?.cover });
+  const coverage = validateCoverage({ ...spec.baseOptions.cover, ...definedOpts.cover });
   return new PropertyDriver(spec, cfg, coverage).start();
 }
 
