@@ -43,7 +43,9 @@ pub use trial::{BootOutcome, StepCommand, StepNext, StepOutcome, SystemStepper};
 
 use crate::assert_diff::FieldDiff;
 use crate::guided::{ActionWeight, BatchProgress, Masks, ProgressCallback, StopCallback};
-use crate::schedule::{shrink_lists, ScheduleKind, ScheduleSpec, StreamStrategy, PCT_POINTS_FLOOR};
+use crate::schedule::{
+    shrink_lists, ListResult, ScheduleKind, ScheduleSpec, StreamStrategy, PCT_POINTS_FLOOR,
+};
 use crate::tape::{decode_token, encode_token, stream_level, StatefulTape, StreamDecisions, Tape};
 use crate::test::{assert_operators, error_origin, known_bug_origin, Name};
 use run::SysPort;
@@ -1261,7 +1263,7 @@ pub async fn shrink_streams<T>(
             max_trials - trials,
             async |cand: &[Vec<ReplayDecision>]| {
                 if truncated {
-                    return None;
+                    return ListResult::Rejected;
                 }
                 let mut t = best.clone();
                 for ((i, s), l) in layout.iter().zip(cand) {
@@ -1269,12 +1271,18 @@ pub async fn shrink_streams<T>(
                         f.set_stream(s, l.clone());
                     }
                 }
-                let (eff, v) = run(&t).await?;
+                let Some((eff, v)) = run(&t).await else {
+                    return ListResult::Rejected;
+                };
                 truncated = eff.steps.len() < best.steps.len();
                 let lists = read(&eff);
                 best = eff;
                 value = v;
-                Some(lists)
+                if truncated {
+                    ListResult::LayoutChanged(lists)
+                } else {
+                    ListResult::Accepted(lists)
+                }
             },
         )
         .await;

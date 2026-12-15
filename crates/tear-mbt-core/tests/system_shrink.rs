@@ -299,3 +299,39 @@ fn the_one_deviation_a_failure_needs_survives_the_shrink() {
     assert_eq!(best.steps[0].stream("switch"), [needed]);
     assert!(trials > 1);
 }
+
+#[test]
+fn a_truncating_candidate_stops_the_pass_without_phantom_trials() {
+    let tape = StatefulTape {
+        header: Default::default(),
+        steps: (0..4)
+            .map(|i| with_stream(frame(i), "switch", vec![d(i as u32, 1)]))
+            .collect(),
+    };
+    let engine_runs = std::cell::Cell::new(0usize);
+    let (best, (), trials) = ready(shrink_streams(
+        tape,
+        (),
+        100,
+        async |cand: &StatefulTape| {
+            let n = engine_runs.get() + 1;
+            engine_runs.set(n);
+            match n {
+                1 | 2 => None,
+                3 => {
+                    let mut effective = cand.clone();
+                    effective.steps.pop();
+                    Some((effective, ()))
+                }
+                _ => None,
+            }
+        },
+    ));
+    assert_eq!(
+        trials,
+        engine_runs.get(),
+        "{trials} trials for {} engine runs",
+        engine_runs.get()
+    );
+    assert_eq!(best.steps.len(), 3, "the truncating candidate was kept");
+}
