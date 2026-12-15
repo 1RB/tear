@@ -456,8 +456,9 @@ impl<T: Test> ErasedTest for T {
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
         }
-        trial.begin_schedule(schedule);
         let recorded = std::mem::take(&mut *trial.recorder.commands.borrow_mut());
+        check_command_order(&recorded, false)?;
+        trial.begin_schedule(schedule);
         let mut replies = Vec::new();
         let mut commands = Vec::new();
         for item in recorded {
@@ -521,8 +522,9 @@ impl<T: Test> ErasedTest for T {
         if let Some(failure) = trial.recorder.take_error() {
             return Err(TestError::Failure(failure));
         }
-        trial.begin_schedule(schedule);
         let recorded = std::mem::take(&mut *trial.recorder.commands.borrow_mut());
+        check_command_order(&recorded, true)?;
+        trial.begin_schedule(schedule);
         let mut sends: Vec<(usize, String, Value, String)> = Vec::new();
         let mut commands = Vec::new();
         for (index, item) in recorded.into_iter().enumerate() {
@@ -739,6 +741,51 @@ fn check<T: Test>(test: &T, trial: &mut Trial<T>, request: &RequestInfo) -> Resu
     checked?;
     if let Some(failure) = trial.recorder.take_error() {
         return Err(TestError::Failure(failure));
+    }
+    Ok(())
+}
+
+/// Refuses command orders a local host can't keep: a concurrent round can't mix host sends
+/// with service replies or environment changes, and a sequential step can't send after a
+/// service reply or an environment change it returns to tear.
+fn check_command_order(recorded: &[Recorded], concurrent: bool) -> Result<(), TestError> {
+    let Some(last_send) = recorded
+        .iter()
+        .rposition(|item| matches!(item, Recorded::Send { .. }))
+    else {
+        return Ok(());
+    };
+    if concurrent
+        && recorded
+            .iter()
+            .any(|item| !matches!(item, Recorded::Send { .. }))
+    {
+        return Err(TestError::Defect(
+            "act: a concurrent step can't mix host sends with service replies or environment changes"
+                .to_owned(),
+        ));
+    }
+    if let Some(first_reply) = recorded
+        .iter()
+        .position(|item| matches!(item, Recorded::Service(_)))
+    {
+        if last_send > first_reply {
+            return Err(TestError::Defect(
+                "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two"
+                    .to_owned(),
+            ));
+        }
+    }
+    if let Some(first_env) = recorded
+        .iter()
+        .position(|item| matches!(item, Recorded::Env(_)))
+    {
+        if last_send > first_env {
+            return Err(TestError::Defect(
+                "act: a local-host step can't send to a host after an environment change; send first, or split the action in two"
+                    .to_owned(),
+            ));
+        }
     }
     Ok(())
 }

@@ -207,9 +207,10 @@ internal class GenericTrial<S>(
         state = world.state
         recorder.end()
         recorder.error?.let { throw TestFailure(it) }
-        beginSchedulers(schedule)
         val recorded = ArrayList(recorder.commands)
         recorder.commands.clear()
+        checkCommandOrder(recorded, concurrent = false)
+        beginSchedulers(schedule)
         val commands = ArrayList<CommandWire>()
         val performed = ArrayList<Pair<Sent, JsonValue>>()
         for (item in recorded) {
@@ -252,9 +253,10 @@ internal class GenericTrial<S>(
         state = world.state
         recorder.end()
         recorder.error?.let { throw TestFailure(it) }
-        beginSchedulers(schedule)
         val recorded = ArrayList(recorder.commands)
         recorder.commands.clear()
+        checkCommandOrder(recorded, concurrent = true)
+        beginSchedulers(schedule)
         data class Queued(val host: String, val action: JsonValue, val id: String, val act: Int)
 
         val sends = ArrayList<Queued>()
@@ -602,6 +604,33 @@ internal fun actionTag(action: JsonValue): String? {
 
 internal fun messageOf(error: Throwable): String = error.message ?: error.toString()
 
+/**
+ * Refuses command orders a local host can't keep: a concurrent round can't mix host sends with
+ * service replies or environment changes, and a sequential step can't send after a service reply
+ * or an environment change it returns to tear.
+ */
+private fun checkCommandOrder(recorded: List<Recorded>, concurrent: Boolean) {
+    val lastSend = recorded.indexOfLast { it is Recorded.Send }
+    if (lastSend < 0) return
+    if (concurrent && recorded.any { it !is Recorded.Send }) {
+        throw HostError.defect(
+            "act: a concurrent step can't mix host sends with service replies or environment changes",
+        )
+    }
+    val firstReply = recorded.indexOfFirst { it is Recorded.Command && it.command is CommandWire.ServiceReply }
+    if (firstReply >= 0 && lastSend > firstReply) {
+        throw HostError.defect(
+            "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two",
+        )
+    }
+    val firstEnv = recorded.indexOfFirst { it is Recorded.Command && it.command is CommandWire.Env }
+    if (firstEnv >= 0 && lastSend > firstEnv) {
+        throw HostError.defect(
+            "act: a local-host step can't send to a host after an environment change; send first, or split the action in two",
+        )
+    }
+}
+
 /** A queued act of a concurrent round, waiting for the rest of its acts to arrive. */
 private class QueuedAct(val id: Long, val action: JsonValue, val nowNs: ULong)
 
@@ -690,7 +719,7 @@ internal class ServeLoop(
                 return false
             }
         }
-        flushRound()
+        session?.let { discardRound(it) }
         return try {
             reassembler.finish()
             true
@@ -732,6 +761,23 @@ internal class ServeLoop(
                     "no node '" + addressed + "' on this host (it holds '" + open.node + "')",
                 ),
             )
+            return
+        }
+        if (request !is WireRequest.Act && open.round.isNotEmpty()) {
+            val expected = open.roundExpected
+            val got = open.round.size
+            discardRound(open)
+            val message = "a round of " + expected + " acts got only " + got + " before " + opName(request)
+            if (request is WireRequest.Close) {
+                session = null
+                calls = emptyList()
+                try {
+                    open.trial.close()
+                } catch (_: Throwable) {
+                    // The trial is over either way; the protocol error is what the request gets.
+                }
+            }
+            send(bareFailure(id, HostErrorKind.PROTOCOL, message))
             return
         }
         when (request) {
@@ -883,6 +929,13 @@ internal class ServeLoop(
         } catch (error: Throwable) {
             reply(open, id, failureOutcome(error))
         }
+    }
+
+    /** Drops the acts of a round that never got all the acts its scheduler announced. */
+    private fun discardRound(open: Session) {
+        open.round.clear()
+        open.roundExpected = 0
+        open.roundSchedule = null
     }
 
     private fun flushRound(open: Session? = session) {

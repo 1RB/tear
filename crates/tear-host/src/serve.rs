@@ -596,6 +596,27 @@ fn run_quiet(host: &Tests, session: &mut Session, id: u64, schedule: Option<Sche
     }
 }
 
+/// Drops the acts of a round that never got all the acts its scheduler announced.
+fn discard_round(session: &mut Session) {
+    session.round.clear();
+    session.round_expected = 0;
+    session.round_schedule = None;
+}
+
+/// If a partial round is buffered, drops it and returns the protocol error for the non-act
+/// request that arrived before the rest of the round.
+fn incomplete_round(session: &mut Session, op: &str) -> Option<String> {
+    if session.round.is_empty() {
+        return None;
+    }
+    let expected = session.round_expected;
+    let got = session.round.len();
+    discard_round(session);
+    Some(format!(
+        "a round of {expected} acts got only {got} before {op}"
+    ))
+}
+
 fn flush_round(host: &Tests, session: &mut Session, out: &Out<impl Write>) -> io::Result<()> {
     if session.round.is_empty() {
         return Ok(());
@@ -702,7 +723,7 @@ fn serve_on_inner(
     loop {
         let Some(frame) = read_frame(&mut input, &mut line, &mut reassembler, limits)? else {
             if let Some(mut session) = session.take() {
-                flush_round(&host, &mut session, &out)?;
+                discard_round(&mut session);
             }
             return Ok(());
         };
@@ -898,6 +919,12 @@ fn serve_on_inner(
                 let Some(mut trial) = session.take() else {
                     unreachable!("checked");
                 };
+                if let Some(message) = incomplete_round(&mut trial, "close") {
+                    let test = &*host.tests[trial.test];
+                    test.close(std::mem::replace(&mut trial.trial, Box::new(())));
+                    out.write(&failed(id, ErrorKind::Protocol, message))?;
+                    continue;
+                }
                 flush_round(&host, &mut trial, &out)?;
                 let test = &*host.tests[trial.test];
                 let decisions = take_decisions(test, &*trial.trial, &mut trial.reported);
@@ -916,6 +943,10 @@ fn serve_on_inner(
             }
             other => {
                 let session = session.as_mut().expect("checked");
+                if let Some(message) = incomplete_round(session, other.op()) {
+                    out.write(&failed(id, ErrorKind::Protocol, message))?;
+                    continue;
+                }
                 flush_round(&host, session, &out)?;
                 match other {
                     Request::Turn {

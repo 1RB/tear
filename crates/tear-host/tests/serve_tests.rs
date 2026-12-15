@@ -575,6 +575,152 @@ fn an_act_reply_carries_the_commands_tear_performs() {
     assert_eq!(result(&replies[4]), Value::Null);
 }
 
+struct TraceApp {
+    count: u64,
+}
+
+struct TraceHost;
+
+impl Host for TraceHost {
+    type App = TraceApp;
+    type Action = Value;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<TraceApp, Failure> {
+        Ok(TraceApp { count: 0 })
+    }
+
+    fn act(&self, app: &mut TraceApp, _action: Value, _ctx: &HostCtx) -> Result<Value, Failure> {
+        app.count += 1;
+        Ok(json!(app.count))
+    }
+
+    fn observe(&self, app: &TraceApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({ "count": app.count }))
+    }
+}
+
+struct OrderTest;
+
+impl Test for OrderTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "order".into(),
+            services: Some(vec!["llm".into()]),
+            hosts: vec!["app".into()],
+            concurrency: Some(2),
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", TraceHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        let mode = action.get("kind").and_then(Value::as_str);
+        if let Some(llm) = action.get("llm") {
+            w.reply_service("llm", llm["call"].as_str().unwrap(), llm["part"].clone());
+        } else if action.get("env").is_some() {
+            w.env.advance(10);
+        } else if mode == Some("service-then-send") {
+            w.reply_service("llm", "llm#1", json!({ "kind": "end" }));
+            w.send("app", json!({ "tag": 1 }));
+        } else if mode == Some("env-then-send") {
+            w.env.advance(10);
+            w.send("app", json!({ "tag": 1 }));
+        } else if mode == Some("send-then-service") {
+            w.send("app", json!({ "tag": 1 }));
+            w.reply_service("llm", "llm#1", json!({ "kind": "end" }));
+        } else {
+            w.send("app", action);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_local_act_refuses_sending_after_a_service_reply_or_env_change() {
+    let input = script(&[
+        (1, open_req(1, "order", None)),
+        (2, act(T0, json!({ "kind": "service-then-send" }))),
+        (3, act(T0, json!({ "kind": "env-then-send" }))),
+        (4, act(T0, json!({ "kind": "send-then-service" }))),
+        (5, settle(T0)),
+        (6, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(OrderTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 2, 3, 4, 5, 6]);
+    let service = error(&replies[1]);
+    assert_eq!(service.kind, ErrorKind::Defect);
+    assert_eq!(
+        service.message,
+        "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two"
+    );
+    let env = error(&replies[2]);
+    assert_eq!(env.kind, ErrorKind::Defect);
+    assert_eq!(
+        env.message,
+        "act: a local-host step can't send to a host after an environment change; send first, or split the action in two"
+    );
+    assert_eq!(result(&replies[3]), json!(1));
+    assert!(replies[3]
+        .commands
+        .iter()
+        .any(|command| matches!(command, Command::ServiceReply { call, .. } if call == "llm#1")));
+    assert_eq!(result(&replies[4]), json!({ "count": 1 }));
+}
+
+#[test]
+fn a_concurrent_round_refuses_mixing_host_sends_with_service_or_env_commands() {
+    let input = script(&[
+        (1, open_req(1, "order", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "llm": { "call": "llm#1", "part": { "kind": "end" } } }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (3, act(T0, json!({ "tag": 1 }))),
+        (
+            4,
+            act_with(
+                T0,
+                json!({ "env": { "kind": "advance", "by": { "ms": 10 } } }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (5, act(T0, json!({ "tag": 1 }))),
+        (6, settle(T0)),
+        (7, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(OrderTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 2, 3, 4, 5, 6, 7]);
+    for reply in &replies[1..5] {
+        let err = error(reply);
+        assert_eq!(err.kind, ErrorKind::Defect);
+        assert_eq!(
+            err.message,
+            "act: a concurrent step can't mix host sends with service replies or environment changes"
+        );
+    }
+    assert_eq!(result(&replies[5]), json!({ "count": 0 }));
+}
+
 // ---------------------------------------------------------------------------
 // Rounds: the host's round runs its acts together
 // ---------------------------------------------------------------------------
@@ -749,6 +895,130 @@ fn a_concurrent_round_needs_a_test_that_offers_concurrency() {
         "host doesn't support concurrent rounds"
     );
     assert_eq!(result(&replies[2]), json!({ "total": 1 }));
+}
+
+struct PartialApp {
+    count: u64,
+}
+
+struct PartialHost;
+
+impl Host for PartialHost {
+    type App = PartialApp;
+    type Action = Value;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<PartialApp, Failure> {
+        Ok(PartialApp { count: 0 })
+    }
+
+    fn act(&self, app: &mut PartialApp, _action: Value, _ctx: &HostCtx) -> Result<Value, Failure> {
+        app.count += 1;
+        Ok(json!(app.count))
+    }
+
+    fn observe(&self, app: &PartialApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({ "count": app.count }))
+    }
+}
+
+struct PartialTest;
+
+impl Test for PartialTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "partial".into(),
+            hosts: vec!["app".into()],
+            concurrency: Some(2),
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", PartialHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_partial_round_before_settle_is_rejected_without_running_its_acts() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (3, settle(T0)),
+        (4, settle(T0)),
+        (5, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 3, 4, 5]);
+    let err = error(&replies[1]);
+    assert_eq!(err.kind, ErrorKind::Protocol);
+    assert_eq!(err.message, "a round of 2 acts got only 1 before settle");
+    assert_eq!(result(&replies[2]), json!({ "count": 0 }));
+}
+
+#[test]
+fn a_partial_round_before_close_is_rejected_and_closes_the_trial() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (3, Request::Close),
+        (4, settle(T0)),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 3, 4]);
+    let err = error(&replies[1]);
+    assert_eq!(err.kind, ErrorKind::Protocol);
+    assert_eq!(err.message, "a round of 2 acts got only 1 before close");
+    assert_eq!(error(&replies[2]).kind, ErrorKind::NotOpen);
+}
+
+#[test]
+fn a_partial_round_at_eof_is_dropped_without_running_its_acts() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1]);
 }
 
 // ---------------------------------------------------------------------------
