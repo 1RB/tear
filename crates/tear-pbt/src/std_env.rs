@@ -334,12 +334,27 @@ fn read_entries(path: &Path) -> Vec<FailureDbEntry> {
     let Ok(file) = fs::File::open(path) else {
         return Vec::new();
     };
-    io::BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|line| serde_json::from_str::<FailureDbEntry>(line.trim()).ok())
-        .filter(|e| e.v == 1)
-        .collect()
+    let mut reader = io::BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut entries = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let Ok(line) = std::str::from_utf8(&buf) else {
+                    continue;
+                };
+                if let Ok(entry) = serde_json::from_str::<FailureDbEntry>(line.trim()) {
+                    if entry.v == 1 {
+                        entries.push(entry);
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    entries
 }
 
 impl FailureStore for FileStore {

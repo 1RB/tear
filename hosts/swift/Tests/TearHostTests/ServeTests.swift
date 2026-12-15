@@ -372,6 +372,23 @@ final class ServeTests: XCTestCase {
         XCTAssertNil(frames[0]["state"])
         XCTAssertNil(frames[1]["state"])
     }
+
+    func testSendIDsAreUniqueAcrossSteps() throws {
+        let frames = try runLines(AnyTearTest(SendIdTest()), [
+            open(1, test: "send-ids"),
+            act(2, #"{"op":"first"}"#),
+            reply(3),
+            act(4, #"{"op":"second"}"#),
+            reply(5),
+        ])
+        func sentId(_ frame: [String: Any]) throws -> String? {
+            let events = try XCTUnwrap(frame["events"] as? [[String: Any]])
+            let data = events.first?["data"] as? [String: Any]
+            return data?["id"] as? String
+        }
+        XCTAssertEqual(try sentId(frames[2]), "app#1")
+        XCTAssertEqual(try sentId(frames[4]), "app#2")
+    }
 }
 
 private final class NullApp: TearHostApp, @unchecked Sendable {
@@ -437,6 +454,31 @@ private struct FailingReplyTest: TearTest {
 
     func reply(_ w: inout World<Void>, _ sent: Sent, _ reply: JSONValue) throws {
         throw TestFailure.mismatch("echo", expected: 1, observed: 2)
+    }
+}
+
+private struct SendIdTest: TearTest {
+    typealias State = Void
+    typealias Action = JSONValue
+
+    func info() -> TestInfo {
+        TestInfo(id: "send-ids", hosts: ["app"])
+    }
+
+    func hosts() -> [String: AnyTearHost] {
+        ["app": AnyTearHost(NullApp.self)]
+    }
+
+    func choices(_ w: World<Void>) -> [Choice<JSONValue>] {
+        []
+    }
+
+    func act(_ w: inout World<Void>, _ action: JSONValue) throws {
+        _ = w.send("app", action)
+    }
+
+    func reply(_ w: inout World<Void>, _ sent: Sent, _ reply: JSONValue) throws {
+        w.emit("sent", .object(["id": .string(sent.id)]))
     }
 }
 
