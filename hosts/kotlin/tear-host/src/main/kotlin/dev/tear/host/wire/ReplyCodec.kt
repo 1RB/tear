@@ -34,10 +34,6 @@ object ReplyCodec {
                 map["ok"] = JsonBool(true)
                 map["result"] = outcome.value
             }
-            is ReplyOutcome.Pending -> {
-                map["ok"] = JsonBool(true)
-                map["pending"] = JsonBool(true)
-            }
             is ReplyOutcome.Failed -> {
                 map["ok"] = JsonBool(false)
                 map["error"] = encodeError(outcome.error, id)
