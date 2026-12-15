@@ -71,6 +71,9 @@ internal func resolveRunSettings(
     if replayTokenString == nil, let runs = try parseMaxRunsEnv(env["PBT_MAX_RUNS"]) {
         profile.maxRuns = runs
     }
+    if let configuredMaxValueChars = config.maxValueChars, configuredMaxValueChars < 0 {
+        throw PropertyConfigurationError.invalidMaxValueChars(String(configuredMaxValueChars))
+    }
     // Resolve the §12.2 default here, from the run's own environment: a `config.environment`
     // that omits `PBT_MAX_VALUE_CHARS` isolates the run from the shell's value.
     let maxValueChars = try parseMaxValueChars(env["PBT_MAX_VALUE_CHARS"])
