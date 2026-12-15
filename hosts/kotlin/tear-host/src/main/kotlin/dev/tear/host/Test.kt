@@ -19,8 +19,8 @@ public data class HostEvent(public val name: String, public val data: JsonValue 
 /**
  * One send a test made, as its [TearTest.reply] hook receives it.
  *
- * [id] is `host#n`, counting the sends to that host within the act that made them, so two sends
- * in one act are `phone#1` and `phone#2`; a later act starts again at `#1`.
+ * [id] is `host#n`, unique in the trial: it counts every send to that host since the trial
+ * opened, so two sends are `phone#1` and `phone#2` whether in one act or across steps.
  */
 public data class Sent(
     public val id: String,
@@ -96,7 +96,6 @@ internal class Recorder {
         mode = Mode.ACT
         commands.clear()
         error = null
-        sends.clear()
     }
 
     internal fun end() {

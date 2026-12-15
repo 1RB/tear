@@ -166,7 +166,6 @@ final class Recorder: @unchecked Sendable {
         mode = .act
         commands.removeAll()
         error = nil
-        sends.removeAll()
     }
 
     func end() {

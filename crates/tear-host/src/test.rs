@@ -215,7 +215,6 @@ impl Recorder {
         self.mode.set(Mode::Act);
         self.commands.borrow_mut().clear();
         self.error.borrow_mut().take();
-        self.sends.borrow_mut().clear();
     }
 
     pub(crate) fn finish(&self) {
