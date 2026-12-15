@@ -372,6 +372,65 @@ final class ServeTests: XCTestCase {
         XCTAssertNil(frames[0]["state"])
         XCTAssertNil(frames[1]["state"])
     }
+
+    func testALocalActRefusesSendingAfterAServiceReplyOrEnvChange() throws {
+        let frames = try runLines(AnyTearTest(OrderTest()), [
+            open(1, test: "order"),
+            act(2, #"{"kind":"service-then-send"}"#),
+            act(3, #"{"kind":"env-then-send"}"#),
+            act(4, #"{"kind":"send-then-service"}"#),
+            settle(5),
+            close(6),
+        ])
+        XCTAssertEqual(frames.count, 6)
+        XCTAssertEqual(error(frames[1])?["kind"] as? String, "defect")
+        XCTAssertEqual(
+            error(frames[1])?["message"] as? String,
+            "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two"
+        )
+        XCTAssertEqual(error(frames[2])?["kind"] as? String, "defect")
+        XCTAssertEqual(
+            error(frames[2])?["message"] as? String,
+            "act: a local-host step can't send to a host after an environment change; send first, or split the action in two"
+        )
+        XCTAssertEqual(frames[3]["ok"] as? Bool, true)
+        let commands = try XCTUnwrap(frames[3]["commands"] as? [[String: Any]])
+        XCTAssertEqual(
+            (commands[0]["serviceReply"] as? [String: Any])?["call"] as? String,
+            "llm#1"
+        )
+        XCTAssertEqual(result(frames[4])?["count"] as? Int, 1)
+    }
+
+    func testAConcurrentRoundRefusesMixingHostSendsWithServiceOrEnvCommands() throws {
+        let frames = try runLines(AnyTearTest(OrderTest()), [
+            open(1, test: "order"),
+            act(2, #"{"llm":{"call":"llm#1","part":{"kind":"end"}}}"#, calls: 2),
+            act(3, #"{"tag":1}"#),
+            settle(4),
+            act(5, #"{"env":{"kind":"advance","by":{"ms":10}}}"#, calls: 2),
+            act(6, #"{"tag":1}"#),
+            settle(7),
+            close(8),
+        ])
+        XCTAssertEqual(frames.count, 8)
+        for index in 1...2 {
+            XCTAssertEqual(error(frames[index])?["kind"] as? String, "defect")
+            XCTAssertEqual(
+                error(frames[index])?["message"] as? String,
+                "act: a concurrent step can't mix host sends with service replies or environment changes"
+            )
+        }
+        XCTAssertEqual(result(frames[3])?["count"] as? Int, 0)
+        for index in 4...5 {
+            XCTAssertEqual(error(frames[index])?["kind"] as? String, "defect")
+            XCTAssertEqual(
+                error(frames[index])?["message"] as? String,
+                "act: a concurrent step can't mix host sends with service replies or environment changes"
+            )
+        }
+        XCTAssertEqual(result(frames[6])?["count"] as? Int, 0)
+    }
 }
 
 private final class NullApp: TearHostApp, @unchecked Sendable {
@@ -411,6 +470,72 @@ private struct CommandsTest: TearTest {
             case "hold": w.env.hold(env["link"]?.stringValue ?? "")
             default: break
             }
+        }
+    }
+}
+
+private final class OrderApp: TearHostApp, @unchecked Sendable {
+    typealias Action = JSONValue
+    typealias Reply = JSONValue
+    typealias Snap = JSONValue
+
+    private let lock = NSLock()
+    private var count = 0
+
+    init(ctx: HostCtx) {}
+
+    func act(_ action: JSONValue, ctx: HostCtx) throws -> JSONValue {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return .int(Int64(count))
+    }
+
+    func observe(ctx: HostCtx) -> JSONValue? {
+        lock.lock()
+        defer { lock.unlock() }
+        return .object(["count": .int(Int64(count))])
+    }
+}
+
+private struct OrderTest: TearTest {
+    typealias State = Void
+    typealias Action = JSONValue
+
+    func info() -> TestInfo {
+        TestInfo(id: "order", services: ["llm"], hosts: ["app"], concurrency: 2)
+    }
+
+    func hosts() -> [String: AnyTearHost] {
+        ["app": AnyTearHost(OrderApp.self)]
+    }
+
+    func choices(_ w: World<Void>) -> [Choice<JSONValue>] {
+        []
+    }
+
+    func act(_ w: inout World<Void>, _ action: JSONValue) throws {
+        guard case .object(let map) = action else { return }
+        if let llm = map["llm"], case .object(let call) = llm {
+            w.replyService("llm", call["call"]?.stringValue ?? "", call["part"] ?? .null)
+            return
+        }
+        if map["env"] != nil {
+            w.env.advance(10)
+            return
+        }
+        switch map["kind"]?.stringValue {
+        case "service-then-send":
+            w.replyService("llm", "llm#1", .object(["kind": .string("end")]))
+            _ = w.send("app", JSONValue.object(["tag": .int(1)]))
+        case "env-then-send":
+            w.env.advance(10)
+            _ = w.send("app", JSONValue.object(["tag": .int(1)]))
+        case "send-then-service":
+            _ = w.send("app", JSONValue.object(["tag": .int(1)]))
+            w.replyService("llm", "llm#1", .object(["kind": .string("end")]))
+        default:
+            _ = w.send("app", action)
         }
     }
 }

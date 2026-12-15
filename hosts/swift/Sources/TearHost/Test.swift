@@ -723,6 +723,7 @@ final class GenericTrial<T: TearTest>: TearTrial, @unchecked Sendable {
         recorder.end()
         if let error = recorder.error { throw TestFailure(error) }
         let commands = recorder.commands
+        try checkCommandOrder(commands, concurrent: false)
         var replies: [(Sent, JSONValue)] = []
         var wire: [Command] = []
         for item in commands {
@@ -763,6 +764,7 @@ final class GenericTrial<T: TearTest>: TearTrial, @unchecked Sendable {
         state = world.state
         recorder.end()
         if let error = recorder.error { throw TestFailure(error) }
+        try checkCommandOrder(recorder.commands, concurrent: true)
         var sends: [(host: String, action: JSONValue, id: String, act: Int)] = []
         var wire: [Command] = []
         for (index, item) in recorder.commands.enumerated() {
@@ -816,6 +818,49 @@ final class GenericTrial<T: TearTest>: TearTrial, @unchecked Sendable {
             (Sent(id: $0.id, step: step, host: $0.host, action: $0.action), $0.reply)
         })
         return outcomes
+    }
+
+    /// Refuses command orders a local host can't keep: a concurrent round can't mix host sends
+    /// with service replies or environment changes, and a sequential step can't send after a
+    /// service reply or an environment change it returns to tear.
+    private func checkCommandOrder(_ recorded: [Recorded], concurrent: Bool) throws {
+        let lastSend = recorded.lastIndex { item in
+            if case .send = item { return true }
+            return false
+        }
+        guard let lastSend else { return }
+        if concurrent {
+            let hasCommand = recorded.contains { item in
+                if case .send = item { return false }
+                return true
+            }
+            if hasCommand {
+                throw HostError(
+                    "act: a concurrent step can't mix host sends with service replies or environment changes",
+                    kind: .defect
+                )
+            }
+        }
+        let firstReply = recorded.firstIndex { item in
+            if case .command(.serviceReply) = item { return true }
+            return false
+        }
+        if let firstReply, lastSend > firstReply {
+            throw HostError(
+                "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two",
+                kind: .defect
+            )
+        }
+        let firstEnv = recorded.firstIndex { item in
+            if case .command(.env) = item { return true }
+            return false
+        }
+        if let firstEnv, lastSend > firstEnv {
+            throw HostError(
+                "act: a local-host step can't send to a host after an environment change; send first, or split the action in two",
+                kind: .defect
+            )
+        }
     }
 
     func turn(calls: [OpenCall], nowNs: UInt64, step: Int) throws {

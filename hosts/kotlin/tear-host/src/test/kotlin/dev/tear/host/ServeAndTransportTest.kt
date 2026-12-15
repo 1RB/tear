@@ -1,10 +1,13 @@
 package dev.tear.host
 
+import dev.tear.host.json.JsonNull
 import dev.tear.host.json.JsonObject
 import dev.tear.host.json.JsonParser
+import dev.tear.host.json.JsonString
 import dev.tear.host.json.JsonValue
 import dev.tear.host.json.jsonInt
 import dev.tear.host.json.jsonObj
+import dev.tear.host.json.jsonStr
 import dev.tear.host.wire.TestInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +162,53 @@ class ServeAndTransportTest {
         override fun choices(w: World<Int>): List<Choice> = emptyList()
         override fun act(w: World<Int>, action: JsonValue) {
             w.send("client", action)
+        }
+    }
+
+    /** A concurrent test whose host counts acts, for command-order defects. */
+    private class OrderApp : TearHostApp {
+        private var count = 0
+        override fun act(action: JsonValue): JsonValue {
+            count += 1
+            return jsonInt(count)
+        }
+
+        override fun observe(): JsonValue = jsonObj("count" to jsonInt(count))
+    }
+
+    private class OrderTest : TearTest<Int> {
+        override fun info(): TestInfo =
+            TestInfo(id = "order", services = listOf("llm"), hosts = listOf("client"), concurrency = 2)
+        override fun hosts(): Map<String, (HostCtx) -> TearHostApp> = mapOf("client" to { _ -> OrderApp() })
+        override fun state(): Int = 0
+        override fun choices(w: World<Int>): List<Choice> = emptyList()
+        override fun act(w: World<Int>, action: JsonValue) {
+            val map = action as? JsonObject ?: run {
+                w.send("client", action)
+                return
+            }
+            val kind = (map.entries["kind"] as? JsonString)?.value
+            when {
+                map.entries.containsKey("llm") -> {
+                    val llm = map.entries["llm"] as JsonObject
+                    val call = (llm.entries["call"] as JsonString).value
+                    w.replyService("llm", call, llm.entries["part"] ?: JsonNull)
+                }
+                map.entries.containsKey("env") -> w.env.advance(10)
+                kind == "service-then-send" -> {
+                    w.replyService("llm", "llm#1", jsonObj("kind" to jsonStr("end")))
+                    w.send("client", jsonObj("tag" to jsonInt(1)))
+                }
+                kind == "env-then-send" -> {
+                    w.env.advance(10)
+                    w.send("client", jsonObj("tag" to jsonInt(1)))
+                }
+                kind == "send-then-service" -> {
+                    w.send("client", jsonObj("tag" to jsonInt(1)))
+                    w.replyService("llm", "llm#1", jsonObj("kind" to jsonStr("end")))
+                }
+                else -> w.send("client", action)
+            }
         }
     }
 
@@ -339,6 +389,99 @@ class ServeAndTransportTest {
         peer.endInput()
         peer.awaitExit()
         assertNull("a partial round at EOF is not run", peer.tryNext())
+    }
+
+    private fun actFrame(id: Int, action: String, calls: Int = 1): String {
+        val schedules = if (calls > 1) "{\"runtime\":{\"replay\":[],\"calls\":" + calls + "}}" else "{}"
+        return "{\"v\":4,\"id\":" + id + ",\"op\":\"act\",\"node\":\"client\",\"nowNs\":\"0\"," +
+            "\"action\":" + action + ",\"schedules\":" + schedules + "}"
+    }
+
+    @Test
+    fun aLocalActRefusesSendingAfterAServiceReplyOrEnvChange() {
+        val peer = Peer(listOf(OrderTest()))
+        described(peer)
+        open(peer, id = 2)
+
+        peer.send(actFrame(3, """{"kind":"service-then-send"}"""))
+        val failedService = json(peer.next())
+        assertEquals(3L, (failedService.entries["id"] as dev.tear.host.json.JsonLong).value)
+        assertFalse(failedService.bool("ok"))
+        val serviceError = failedService.entries["error"] as JsonObject
+        assertEquals("defect", (serviceError.entries["kind"] as JsonString).value)
+        assertEquals(
+            "act: a local-host step can't send to a host after replying to a service; send first, or split the action in two",
+            (serviceError.entries["message"] as JsonString).value,
+        )
+
+        peer.send(actFrame(4, """{"kind":"env-then-send"}"""))
+        val failedEnv = json(peer.next())
+        assertEquals(4L, (failedEnv.entries["id"] as dev.tear.host.json.JsonLong).value)
+        assertFalse(failedEnv.bool("ok"))
+        val envError = failedEnv.entries["error"] as JsonObject
+        assertEquals("defect", (envError.entries["kind"] as JsonString).value)
+        assertEquals(
+            "act: a local-host step can't send to a host after an environment change; send first, or split the action in two",
+            (envError.entries["message"] as JsonString).value,
+        )
+
+        peer.send(actFrame(5, """{"kind":"send-then-service"}"""))
+        val allowed = json(peer.next())
+        assertEquals(5L, (allowed.entries["id"] as dev.tear.host.json.JsonLong).value)
+        assertTrue(allowed.bool("ok"))
+        val commands = allowed.entries["commands"] as dev.tear.host.json.JsonArray
+        assertEquals(1, commands.items.size)
+        val reply = (commands.items[0] as JsonObject).entries["serviceReply"] as JsonObject
+        assertEquals("llm#1", (reply.entries["call"] as JsonString).value)
+
+        peer.send("""{"v":4,"id":6,"op":"settle","node":"client","nowNs":"0"}""")
+        val settled = json(peer.next())
+        assertEquals(jsonInt(1), (settled.entries["result"] as JsonObject).entries["count"])
+        close(peer, id = 7)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun aConcurrentRoundRefusesMixingHostSendsWithServiceOrEnvCommands() {
+        val peer = Peer(listOf(OrderTest()))
+        described(peer)
+        open(peer, id = 2)
+
+        peer.send(actFrame(3, """{"llm":{"call":"llm#1","part":{"kind":"end"}}}""", calls = 2))
+        peer.send(actFrame(4, """{"tag":1}"""))
+        for (expectedId in listOf(3L, 4L)) {
+            val failed = json(peer.next())
+            assertEquals(expectedId, (failed.entries["id"] as dev.tear.host.json.JsonLong).value)
+            assertFalse(failed.bool("ok"))
+            val error = failed.entries["error"] as JsonObject
+            assertEquals("defect", (error.entries["kind"] as JsonString).value)
+            assertEquals(
+                "act: a concurrent step can't mix host sends with service replies or environment changes",
+                (error.entries["message"] as JsonString).value,
+            )
+        }
+
+        peer.send(actFrame(5, """{"env":{"kind":"advance","by":{"ms":10}}}""", calls = 2))
+        peer.send(actFrame(6, """{"tag":1}"""))
+        for (expectedId in listOf(5L, 6L)) {
+            val failed = json(peer.next())
+            assertEquals(expectedId, (failed.entries["id"] as dev.tear.host.json.JsonLong).value)
+            assertFalse(failed.bool("ok"))
+            val error = failed.entries["error"] as JsonObject
+            assertEquals("defect", (error.entries["kind"] as JsonString).value)
+            assertEquals(
+                "act: a concurrent step can't mix host sends with service replies or environment changes",
+                (error.entries["message"] as JsonString).value,
+            )
+        }
+
+        peer.send("""{"v":4,"id":7,"op":"settle","node":"client","nowNs":"0"}""")
+        val settled = json(peer.next())
+        assertEquals(jsonInt(0), (settled.entries["result"] as JsonObject).entries["count"])
+        close(peer, id = 8)
+        peer.endInput()
+        peer.awaitExit()
     }
 
     @Test
