@@ -73,6 +73,46 @@ describe("counterexample printing (§12.2)", () => {
     expect(prop.check({ seed: 1n, maxRuns: 1, failureDir: "none", env: {}, maxValueChars: 5 }).runs).toBe(1);
   });
 
+  test("PBT_MAX_VALUE_CHARS comes from the run's env, never process.env", () => {
+    const previous = process.env.PBT_MAX_VALUE_CHARS;
+    try {
+      process.env.PBT_MAX_VALUE_CHARS = "2";
+      const value = "a".repeat(20);
+      const prop = property(gen.constant(value), () => {
+        throw new Error("boom");
+      });
+      const isolated = failure(() =>
+        prop.check({ seed: 1n, maxRuns: 1, failureDir: "none", env: {} }),
+      );
+      expect(isolated.message).toContain(JSON.stringify(value));
+      expect(isolated.message).not.toContain("more character");
+
+      const fromEnv = failure(() =>
+        prop.check({
+          seed: 1n,
+          maxRuns: 1,
+          failureDir: "none",
+          env: { PBT_MAX_VALUE_CHARS: "2" },
+        }),
+      );
+      expect(fromEnv.message).toContain('"a… (20 more characters)');
+
+      const fromOption = failure(() =>
+        prop.check({
+          seed: 1n,
+          maxRuns: 1,
+          failureDir: "none",
+          env: {},
+          maxValueChars: 2,
+        }),
+      );
+      expect(fromOption.message).toContain('"a… (20 more characters)');
+    } finally {
+      if (previous === undefined) delete process.env.PBT_MAX_VALUE_CHARS;
+      else process.env.PBT_MAX_VALUE_CHARS = previous;
+    }
+  });
+
   test("prints Dates, URLs, RegExps and Errors as readable values", () => {
     expect(formatValue(new Date("2020-01-01T00:00:00.000Z"))).toBe("2020-01-01T00:00:00.000Z");
     expect(formatValue(new Date(NaN))).toBe("Invalid Date");

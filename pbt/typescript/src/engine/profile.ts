@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { MASK64, assertU64 } from "../core/prng.ts";
 import { normalizeIdentityFile } from "./identity.ts";
-import { type SuppressibleHealthCheckCode, parseMaxValueChars } from "./report.ts";
+import {
+  DEFAULT_MAX_VALUE_CHARS,
+  type SuppressibleHealthCheckCode,
+  parseMaxValueChars,
+} from "./report.ts";
 
 export type BuiltinProfileName = "pr" | "nightly" | "replay";
 export type ProfileName = BuiltinProfileName | (string & {});
@@ -160,7 +164,7 @@ export interface ResolvedRunConfig {
   readonly showStats: boolean;
   readonly suppressedChecks: ReadonlySet<SuppressibleHealthCheckCode>;
   readonly testCommand: string;
-  readonly maxValueChars: number | undefined;
+  readonly maxValueChars: number;
 }
 
 const HEALTH_CHECK_CODES: ReadonlySet<string> = new Set([
@@ -308,6 +312,7 @@ export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig 
     showStats: envStats || Boolean(opts.showStats),
     suppressedChecks: new Set(opts.suppressHealthChecks ?? []),
     testCommand,
-    maxValueChars: parseMaxValueChars(env.PBT_MAX_VALUE_CHARS) ?? optionMaxValueChars,
+    maxValueChars:
+      parseMaxValueChars(env.PBT_MAX_VALUE_CHARS) ?? optionMaxValueChars ?? DEFAULT_MAX_VALUE_CHARS,
   };
 }
