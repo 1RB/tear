@@ -2399,6 +2399,15 @@ async fn run_stepper(
                 failure = Some(*f);
             }
         }
+        if let Some(failure) = &failure {
+            if step.failures.is_empty() {
+                step.failures = if trial.step_failures.is_empty() {
+                    vec![failure.message()]
+                } else {
+                    std::mem::take(&mut trial.step_failures)
+                };
+            }
+        }
         let next = if failure.is_none() && !trial.masked_clean && !trial.stop_batch {
             match trial.driver_choices(&snapshots).await {
                 Ok(choices) => choices,

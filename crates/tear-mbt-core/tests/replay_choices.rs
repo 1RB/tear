@@ -1064,6 +1064,7 @@ struct SystemChoicesProbe {
     invalid_at_world_step: Option<u64>,
     known_bug: bool,
     throw_when_armed: bool,
+    act_fails: bool,
     throw_at_world_step_two_with_count_one: bool,
     oversized_first_choices: bool,
     counting_snapshots: bool,
@@ -1206,6 +1207,27 @@ impl SystemAdapter for SystemChoicesProbe {
                 Self::driver_result(&json!({ "choices": choices }))
             }
             SystemNeed::DriverAct { actions, .. } => {
+                if self.act_fails {
+                    return Ok(SystemAnswer::Driver(DriverReply {
+                        id: 0,
+                        outcome: DriverReplyOutcome::Failed(tear_protocol::ReplyError {
+                            kind: tear_protocol::ErrorKind::Assert,
+                            message: "act failure before step is set".to_owned(),
+                            stack: None,
+                            failure: Some(FailureWire {
+                                name: Some("ActFails".to_owned()),
+                                message: "act failure before step is set".to_owned(),
+                                expected: None,
+                                observed: None,
+                                pattern: None,
+                                known_bug: false,
+                                issue: None,
+                            }),
+                            phase: None,
+                        }),
+                        state: None,
+                    }));
+                }
                 if actions
                     .iter()
                     .any(|action| action == &json!({ "app": { "kind": "arm" } }))
@@ -1378,6 +1400,72 @@ fn system_shrink_candidate_keeps_a_boundary_choices_failure() {
     assert_eq!(failure.origin.operator, "error:choices");
     let tags: Vec<&str> = failure.steps.iter().map(|s| s.tag.as_str()).collect();
     assert_eq!(tags, ["app/arm"], "{:?}", failure.steps);
+}
+
+#[test]
+fn a_system_stepper_fallback_step_keeps_its_failure_message() {
+    let sys = one_host();
+    let rc = system_config();
+    let mut hosts = SystemChoicesProbe {
+        act_fails: true,
+        ..SystemChoicesProbe::default()
+    };
+    let mut stepper = SystemStepper::new(&sys, &rc, 1);
+    let booted = loop {
+        match stepper.next() {
+            SystemStepNext::Need(need) => stepper.report(hosts.answer(need)),
+            SystemStepNext::Booted(boot) => break boot,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(booted.failure.is_none(), "{:?}", booted.failure);
+    stepper.send(SystemStepCommand::Step {
+        choice: 0,
+        frame: None,
+    });
+    let stepped = loop {
+        match stepper.next() {
+            SystemStepNext::Need(need) => stepper.report(hosts.answer(need)),
+            SystemStepNext::Stepped(step) => break step,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let failure = stepped.failure.expect("the driver act fails");
+    assert!(
+        failure.message().contains("act failure before step is set"),
+        "{:?}",
+        failure.message()
+    );
+    assert_eq!(
+        stepped.step.failures,
+        vec![failure.message()],
+        "the fallback step keeps the failure message"
+    );
+    stepper.send(SystemStepCommand::Close);
+    loop {
+        match stepper.next() {
+            SystemStepNext::Need(need) => stepper.report(hosts.answer(need)),
+            SystemStepNext::Closed => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    let mut replay_hosts = SystemChoicesProbe {
+        act_fails: true,
+        ..SystemChoicesProbe::default()
+    };
+    let replay = drive_system(
+        replay_system(&sys, &rc, &stepped.replay_token).expect("a stateful token"),
+        &mut replay_hosts,
+    );
+    assert!(
+        replay.failure.is_some(),
+        "the stepper token replays the act failure"
+    );
+    assert_eq!(
+        replay.steps[0].failures, stepped.step.failures,
+        "replay and stepper report the same failures"
+    );
 }
 
 #[test]
