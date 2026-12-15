@@ -212,6 +212,26 @@ describe("Public API, environment variables, async properties & failure DB lifec
     }).toThrow(TokenDecodeError);
   });
 
+  test("PBT_SEED and PBT_MAX_RUNS are ignored when PBT_REPLAY is set (§12.1)", () => {
+    const token = encodeToken(1n, new PlainTape([new ChoiceAtom(0n, 2n, 0n)]));
+    const prop = property(gen.bool(), () => {});
+    const reports = [
+      prop.check({ env: { PBT_REPLAY: token, PBT_MAX_RUNS: "0", PBT_FAILURE_DIR: "none" } }),
+      prop.check({
+        env: {
+          PBT_REPLAY: token,
+          PBT_SEED: "not-a-seed",
+          PBT_MAX_RUNS: "0",
+          PBT_FAILURE_DIR: "none",
+        },
+      }),
+    ];
+    for (const report of reports) {
+      expect(report.status).toBe("passed");
+      expect(report.runs).toBe(1);
+    }
+  });
+
   test("persists failing witness to .tear-failures, replays first on rerun, and prunes once fixed", () => {
     const tmpDir = mkdtempSync("/tmp/opencode/tear-pbt-e2e-");
     try {

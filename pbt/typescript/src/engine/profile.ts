@@ -211,8 +211,9 @@ export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig 
   }
   const baseProfile = getProfileConfig(profileName);
 
-  // Precedence (§5.2): env vars > per-test code overrides > built-in profile defaults
-  const envMaxRuns = parseMaxRunsEnv(env.PBT_MAX_RUNS);
+  // Precedence (§5.2): env vars > per-test code overrides > built-in profile defaults.
+  // Under replay PBT_SEED and PBT_MAX_RUNS are ignored entirely, including invalid values (§12.1).
+  const envMaxRuns = replayToken !== null ? undefined : parseMaxRunsEnv(env.PBT_MAX_RUNS);
   const maxRuns =
     replayToken !== null
       ? 1
@@ -247,7 +248,9 @@ export function resolveRunConfig(opts: PropertyOptions = {}): ResolvedRunConfig 
         : baseProfile.slowCaseMs;
 
   let seed: bigint;
-  if (envSeed !== undefined) {
+  if (replayToken !== null) {
+    seed = 0n;
+  } else if (envSeed !== undefined) {
     seed = parseSeedString(envSeed);
   } else if (opts.seed !== undefined) {
     seed = typeof opts.seed === "bigint" ? opts.seed : BigInt(opts.seed);
