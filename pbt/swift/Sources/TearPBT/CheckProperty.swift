@@ -79,7 +79,7 @@ internal func resolveRunSettings(
     let failureDB = FailureDatabase.resolve(environment: env, overrideDirectory: config.failureDir)
     let envStatsRaw = env["PBT_STATS"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let envStats = (envStatsRaw == "1" || envStatsRaw == "true")
-    let replayCmd = config.replayCommand ?? "swift test --filter \(testId)"
+    let replayCmd = config.replayCommand ?? defaultReplayFrameworkCommand()
 
     return ResolvedRunSettings(
         testId: testId,
