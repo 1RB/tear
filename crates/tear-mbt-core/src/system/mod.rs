@@ -927,6 +927,16 @@ async fn conclude(
     report
 }
 
+/// Whether a failure is a replay stopping on a token that no longer fits, rather than
+/// a failure the token recorded.
+fn stale_failure(kind: &SystemFailureKind) -> bool {
+    matches!(
+        kind,
+        SystemFailureKind::Error { phase, message, .. }
+            if crate::tape_walk::is_stale_token(phase, message)
+    )
+}
+
 async fn shrunk(
     port: &SysPort,
     sys: &SystemConfig,
@@ -939,6 +949,22 @@ async fn shrunk(
     let origin = kind.origin(&rc.test_id);
     let unshrunk_token = encode_token(seed, &Tape::Stateful(found.tape.clone()));
     let unshrunk_steps = found.steps.len();
+    if stale_failure(&kind) {
+        // A stale token has no recorded failure to shrink: every candidate is non-failing by
+        // construction. Keep the stale failure, spend no trials, and return the recorded tape
+        // so its token is stale on replay again.
+        return SystemFailure {
+            seed,
+            run_index,
+            origin,
+            kind,
+            steps: found.steps,
+            replay_token: unshrunk_token.clone(),
+            unshrunk_token,
+            unshrunk_steps,
+            shrink_trials: 0,
+        };
+    }
     let (tape, (kind, steps), trials) = shrink_trial(
         port,
         sys,

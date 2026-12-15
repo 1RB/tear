@@ -972,6 +972,17 @@ impl<'a> Trial<'a> {
         }
     }
 
+    /// Fill a step's failures once from the trial's recorded failures, or the failure's message.
+    fn fill_step_failures(&mut self, step: &mut SystemStep, failure: &SystemFailureKind) {
+        if step.failures.is_empty() {
+            step.failures = if self.step_failures.is_empty() {
+                vec![failure.message()]
+            } else {
+                std::mem::take(&mut self.step_failures)
+            };
+        }
+    }
+
     /// A failing reply: reported at the step it arrived, naming the send's step.
     fn reply_failure(
         &mut self,
@@ -1738,6 +1749,10 @@ pub(crate) async fn run_trial(
                         phase: "choices".to_owned(),
                         message,
                     });
+                    // A stale replay keeps the recorded tape as its token: frames holds only
+                    // what this trial applied, so encoding it would drop the part that did not
+                    // fit and the returned token could pass on replay.
+                    out_frames.clone_from(&frames);
                     break;
                 }
             }
@@ -1865,6 +1880,9 @@ pub(crate) async fn run_trial(
             Ok(snap) => {
                 boot_snapshot = snap;
                 if let Err(f) = trial.check_pending(false) {
+                    if let Some(step) = steps.last_mut() {
+                        trial.fill_step_failures(step, &f);
+                    }
                     trial.failure = Some(*f);
                 }
             }
@@ -1881,6 +1899,9 @@ pub(crate) async fn run_trial(
 
     if trial.failure.is_none() && !trial.masked_clean && !trial.stop_batch {
         if let Err(f) = trial.check_pending(true) {
+            if let Some(step) = steps.last_mut() {
+                trial.fill_step_failures(step, &f);
+            }
             trial.failure = Some(*f);
         }
     }
@@ -2249,12 +2270,21 @@ async fn run_stepper(
             }
         };
         let Some((trace_step, mut step_frame)) = drawn else {
+            let is_stale = stale.is_some();
             let message = stale.unwrap_or_else(|| "choice is out of range".to_owned());
+            // A stale stepper token includes the failing frame the Step command supplied, so
+            // replaying it reports the same stale failure at the same step.
+            let mut token_steps = frames.clone();
+            if is_stale {
+                if let Some(frame) = &frame {
+                    token_steps.push(frame.clone());
+                }
+            }
             let token = encode_token(
                 seed,
                 &Tape::Stateful(StatefulTape {
                     header,
-                    steps: frames.clone(),
+                    steps: token_steps,
                 }),
             );
             cmd = yielded(
@@ -2397,6 +2427,14 @@ async fn run_stepper(
         } else {
             Vec::new()
         };
+        if next.is_empty() && failure.is_none() && !trial.masked_clean && !trial.stop_batch {
+            if let Err(f) = trial.check_pending(true) {
+                failure = Some(*f);
+            }
+        }
+        if let Some(failure) = &failure {
+            trial.fill_step_failures(&mut step, failure);
+        }
         wires = next;
         index += 1;
         let token = encode_token(
