@@ -144,7 +144,13 @@ tear view rec --video chat.mp4       # an H.264 video of the page's screens
 
 A `browser()` host process launches **one** headless Chromium (Playwright's `chromium-headless-shell`, talking over a pipe, so no debugging port is bound) on its first trial, and reuses it for every trial after, each in a fresh `BrowserContext` and `Page`: `localStorage`, cookies, caches and the DOM never carry from one trial to the next. The context closes when the trial does; Chromium closes when tear stops the host (the channel ends), on `SIGINT` and `SIGTERM`, and with the process. A `tear test` run leaves no Chromium behind.
 
-`@anomaly/tear-browser` depends on `playwright-core`, which downloads nothing: install the browser once with `bunx playwright-core install chromium-headless-shell` if `~/.cache/ms-playwright` doesn't have it (`PLAYWRIGHT_BROWSERS_PATH` points elsewhere). Importing `@anomaly/tear-browser` loads no Playwright and starts nothing, so host files stay cheap to read and never reach the test's bundle.
+`@anomaly/tear-browser` depends on `playwright-core`, which downloads nothing: install the browser once if `~/.cache/ms-playwright` doesn't have it (`PLAYWRIGHT_BROWSERS_PATH` points elsewhere). Use the `playwright-core` resolved from `@anomaly/tear-browser` itself, since a project with another Playwright may have a different hoisted revision:
+
+```sh
+node "$(dirname "$(node -p "require.resolve('playwright-core/package.json',{paths:[require.resolve('@anomaly/tear-browser')]})")")/cli.js" install chromium-headless-shell
+```
+
+Importing `@anomaly/tear-browser` loads no Playwright and starts nothing, so host files stay cheap to read and never reach the test's bundle.
 
 ## How it's verified
 
