@@ -751,6 +751,130 @@ fn a_concurrent_round_needs_a_test_that_offers_concurrency() {
     assert_eq!(result(&replies[2]), json!({ "total": 1 }));
 }
 
+struct PartialApp {
+    count: u64,
+}
+
+struct PartialHost;
+
+impl Host for PartialHost {
+    type App = PartialApp;
+    type Action = Value;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<PartialApp, Failure> {
+        Ok(PartialApp { count: 0 })
+    }
+
+    fn act(&self, app: &mut PartialApp, _action: Value, _ctx: &HostCtx) -> Result<Value, Failure> {
+        app.count += 1;
+        Ok(json!(app.count))
+    }
+
+    fn observe(&self, app: &PartialApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({ "count": app.count }))
+    }
+}
+
+struct PartialTest;
+
+impl Test for PartialTest {
+    type State = ();
+    type Action = Value;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "partial".into(),
+            hosts: vec!["app".into()],
+            concurrency: Some(2),
+            ..TestInfo::default()
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("app", PartialHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<Value>> {
+        Vec::new()
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: Value) -> Result<(), Failure> {
+        w.send("app", action);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_partial_round_before_settle_is_rejected_without_running_its_acts() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (3, settle(T0)),
+        (4, settle(T0)),
+        (5, Request::Close),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 3, 4, 5]);
+    let err = error(&replies[1]);
+    assert_eq!(err.kind, ErrorKind::Protocol);
+    assert_eq!(err.message, "a round of 2 acts got only 1 before settle");
+    assert_eq!(result(&replies[2]), json!({ "count": 0 }));
+}
+
+#[test]
+fn a_partial_round_before_close_is_rejected_and_closes_the_trial() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+        (3, Request::Close),
+        (4, settle(T0)),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1, 3, 4]);
+    let err = error(&replies[1]);
+    assert_eq!(err.kind, ErrorKind::Protocol);
+    assert_eq!(err.message, "a round of 2 acts got only 1 before close");
+    assert_eq!(error(&replies[2]).kind, ErrorKind::NotOpen);
+}
+
+#[test]
+fn a_partial_round_at_eof_is_dropped_without_running_its_acts() {
+    let input = script(&[
+        (1, open_req(1, "partial", None)),
+        (
+            2,
+            act_with(
+                T0,
+                json!({ "tag": 1 }),
+                Some(Schedule::default_order().with_calls(2)),
+            ),
+        ),
+    ]);
+    let replies = decode_all(&serve_with(vec![Box::new(PartialTest)], input));
+    let ids: Vec<u64> = replies.iter().map(|reply| reply.id).collect();
+    assert_eq!(ids, vec![1]);
+}
+
 // ---------------------------------------------------------------------------
 // Two hosts: one test composes named local hosts, and check reads both apps
 // ---------------------------------------------------------------------------

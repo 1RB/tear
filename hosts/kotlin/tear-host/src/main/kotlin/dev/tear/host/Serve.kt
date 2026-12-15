@@ -690,7 +690,7 @@ internal class ServeLoop(
                 return false
             }
         }
-        flushRound()
+        session?.let { discardRound(it) }
         return try {
             reassembler.finish()
             true
@@ -732,6 +732,23 @@ internal class ServeLoop(
                     "no node '" + addressed + "' on this host (it holds '" + open.node + "')",
                 ),
             )
+            return
+        }
+        if (request !is WireRequest.Act && open.round.isNotEmpty()) {
+            val expected = open.roundExpected
+            val got = open.round.size
+            discardRound(open)
+            val message = "a round of " + expected + " acts got only " + got + " before " + opName(request)
+            if (request is WireRequest.Close) {
+                session = null
+                calls = emptyList()
+                try {
+                    open.trial.close()
+                } catch (_: Throwable) {
+                    // The trial is over either way; the protocol error is what the request gets.
+                }
+            }
+            send(bareFailure(id, HostErrorKind.PROTOCOL, message))
             return
         }
         when (request) {
@@ -883,6 +900,13 @@ internal class ServeLoop(
         } catch (error: Throwable) {
             reply(open, id, failureOutcome(error))
         }
+    }
+
+    /** Drops the acts of a round that never got all the acts its scheduler announced. */
+    private fun discardRound(open: Session) {
+        open.round.clear()
+        open.roundExpected = 0
+        open.roundSchedule = null
     }
 
     private fun flushRound(open: Session? = session) {

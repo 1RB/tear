@@ -138,6 +138,30 @@ class ServeAndTransportTest {
         }
     }
 
+    /** A concurrent test whose host counts acts, to tell whether a buffered act ran. */
+    private class PartialApp(private val closes: MutableList<String>) : TearHostApp {
+        private var count = 0
+        override fun act(action: JsonValue): JsonValue {
+            count += 1
+            return jsonInt(count)
+        }
+
+        override fun observe(): JsonValue = jsonObj("count" to jsonInt(count))
+        override fun close() {
+            closes.add("client")
+        }
+    }
+
+    private class PartialTest(private val closes: MutableList<String>) : TearTest<Int> {
+        override fun info(): TestInfo = TestInfo(id = "partial", hosts = listOf("client"), concurrency = 2)
+        override fun hosts(): Map<String, (HostCtx) -> TearHostApp> = mapOf("client" to { _ -> PartialApp(closes) })
+        override fun state(): Int = 0
+        override fun choices(w: World<Int>): List<Choice> = emptyList()
+        override fun act(w: World<Int>, action: JsonValue) {
+            w.send("client", action)
+        }
+    }
+
     // ---- a scripted peer on the other end of serveTestsOn ------------------------------------
 
     private class Peer(private val tests: List<TearTest<*>>) {
@@ -165,6 +189,8 @@ class ServeAndTransportTest {
             return outbound.poll(timeoutMs, TimeUnit.MILLISECONDS)
                 ?: throw AssertionError("no reply within " + timeoutMs + "ms")
         }
+
+        fun tryNext(): String? = outbound.poll()
 
         fun awaitExit(timeoutMs: Long = 5000) {
             thread.join(timeoutMs)
@@ -247,6 +273,72 @@ class ServeAndTransportTest {
         close(peer, id = 6)
         peer.endInput()
         peer.awaitExit()
+    }
+
+    private fun partialAct(id: Int) =
+        "{\"v\":4,\"id\":" + id + ",\"op\":\"act\",\"node\":\"client\",\"nowNs\":\"0\",\"action\":{\"tag\":1}," +
+            "\"schedules\":{\"runtime\":{\"replay\":[],\"calls\":2}}}"
+
+    @Test
+    fun aPartialRoundBeforeSettleIsRejectedWithoutRunningItsActs() {
+        val peer = Peer(listOf(PartialTest(ArrayList())))
+        described(peer)
+        open(peer, id = 2)
+        peer.send(partialAct(3))
+        peer.send("""{"v":4,"id":4,"op":"settle","node":"client","nowNs":"0"}""")
+
+        val failed = json(peer.next())
+        assertEquals(4L, (failed.entries["id"] as dev.tear.host.json.JsonLong).value)
+        assertFalse(failed.bool("ok"))
+        val error = failed.entries["error"] as JsonObject
+        assertEquals("protocol", (error.entries["kind"] as dev.tear.host.json.JsonString).value)
+        assertEquals(
+            "a round of 2 acts got only 1 before settle",
+            (error.entries["message"] as dev.tear.host.json.JsonString).value,
+        )
+
+        peer.send("""{"v":4,"id":5,"op":"settle","node":"client","nowNs":"0"}""")
+        val settled = json(peer.next())
+        assertEquals(5L, (settled.entries["id"] as dev.tear.host.json.JsonLong).value)
+        val result = settled.entries["result"] as JsonObject
+        assertEquals(jsonInt(0), result.entries["count"])
+        close(peer, id = 6)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun aPartialRoundBeforeCloseIsRejectedAndClosesTheTrial() {
+        val closes = ArrayList<String>()
+        val peer = Peer(listOf(PartialTest(closes)))
+        described(peer)
+        open(peer, id = 2)
+        peer.send(partialAct(3))
+        peer.send("""{"v":4,"id":4,"op":"close"}""")
+
+        val failed = json(peer.next())
+        assertEquals(4L, (failed.entries["id"] as dev.tear.host.json.JsonLong).value)
+        assertFalse(failed.bool("ok"))
+        val error = failed.entries["error"] as JsonObject
+        assertEquals("protocol", (error.entries["kind"] as dev.tear.host.json.JsonString).value)
+        assertEquals(
+            "a round of 2 acts got only 1 before close",
+            (error.entries["message"] as dev.tear.host.json.JsonString).value,
+        )
+        peer.endInput()
+        peer.awaitExit()
+        assertEquals(listOf("client"), closes)
+    }
+
+    @Test
+    fun aPartialRoundAtEofIsDroppedWithoutRunningItsActs() {
+        val peer = Peer(listOf(PartialTest(ArrayList())))
+        described(peer)
+        open(peer, id = 2)
+        peer.send(partialAct(3))
+        peer.endInput()
+        peer.awaitExit()
+        assertNull("a partial round at EOF is not run", peer.tryNext())
     }
 
     @Test
