@@ -561,7 +561,8 @@ async fn shrink_trial(
 ) -> (Option<Shrunk>, Vec<Shrunk>, usize) {
     let max_steps = max_steps(cfg, info);
     let concurrency = concurrency(cfg, info);
-    let sched_budget = cfg.shrink_config.max_trials / 4;
+    let max_trials = cfg.shrink_config.max_trials;
+    let sched_budget = max_trials / 4;
     let (tape, payload, pre_trials) = shrink_schedules(
         initial.effective_tape,
         ShrinkPayload {
@@ -575,21 +576,30 @@ async fn shrink_trial(
         },
     )
     .await;
+    // Every phase draws from the same budget: pre-shrinking schedules and the stateful pass
+    // cannot together spend more than max_trials, and the post-schedule pass gets only what is
+    // left.
+    let spent = pre_trials;
+    let primary_cfg = ShrinkConfig {
+        max_trials: max_trials.saturating_sub(spent),
+        ..cfg.shrink_config
+    };
     let mut primary = shrink_stateful_async(
         tape,
         payload,
         &origin,
-        cfg.shrink_config,
+        primary_cfg,
         async |cand: &StatefulTape| {
             eval_candidate(port, cfg, info, seed, max_steps, concurrency, cand).await
         },
     )
     .await;
+    let spent = spent + primary.trials;
     let (best_tape, best_value, post_trials) = shrink_schedules(
         primary.best_tape,
         primary.best_value,
         &origin,
-        sched_budget,
+        max_trials.saturating_sub(spent),
         async |cand: &StatefulTape| {
             eval_candidate(port, cfg, info, seed, max_steps, concurrency, cand).await
         },
@@ -597,10 +607,10 @@ async fn shrink_trial(
     .await;
     primary.best_tape = best_tape;
     primary.best_value = best_value;
-    primary.trials += pre_trials + post_trials;
+    primary.trials = spent + post_trials;
 
     let sec_cfg = ShrinkConfig {
-        max_trials: cfg.shrink_config.max_trials / 4,
+        max_trials: max_trials / 4,
         max_stalls: cfg.shrink_config.max_stalls,
     };
     let mut secondary = Vec::new();
@@ -615,11 +625,13 @@ async fn shrink_trial(
             },
         )
         .await;
+        // A secondary failure stays within its own cap too; its schedule pass gets the
+        // remainder after the stateful pass.
         let (best_tape, best_value, sched_trials) = shrink_schedules(
             sres.best_tape,
             sres.best_value,
             &sec_origin,
-            sec_cfg.max_trials / 4,
+            sec_cfg.max_trials.saturating_sub(sres.trials),
             async |cand: &StatefulTape| {
                 eval_candidate(port, cfg, info, seed, max_steps, concurrency, cand).await
             },
