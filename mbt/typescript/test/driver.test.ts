@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import {
   FrameReassembler,
   decodeDriverReply,
@@ -503,6 +504,64 @@ describe("the driver protocol", () => {
 
     const [closed] = await run(chat, [{ op: "check", world: world(0) }]);
     expect(closed).toMatchObject({ ok: false, error: { kind: "not-open" } });
+  });
+
+  test("a thrown error's cause chain is part of the defect's message", async () => {
+    const caused = declare({
+      id: "caused",
+      hosts: { a: host },
+      choices: () => {
+        throw new Error("Failed query: select 1", { cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }) });
+      },
+    });
+    const replies = await run(caused, [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ]);
+    expect(replies[1]).toMatchObject({
+      ok: false,
+      error: { kind: "defect", message: "Failed query: select 1\ncaused by: deadlock detected (code 40P01)" },
+    });
+  });
+
+  test("a defect's message with its causes stays within the cap", async () => {
+    const long = declare({
+      id: "long",
+      hosts: { a: host },
+      choices: () => {
+        throw new Error("x".repeat(5000), { cause: new Error("the cause") });
+      },
+    });
+    const replies = await run(long, [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ]);
+    const message = (replies[1] as { error: { message: string } }).error.message;
+    expect(message).toHaveLength(4096);
+    expect(message.endsWith("…")).toBe(true);
+  });
+
+  test("a hook throwing a cross-realm error or a long plain object reads like any thrown value", async () => {
+    let thrown: unknown;
+    const throwing = declare({
+      id: "foreign",
+      hosts: { a: host },
+      choices: () => {
+        throw thrown;
+      },
+    });
+    const ops = [
+      { op: "open", seed: 1n, bug: null },
+      { op: "choices", world: world(0) },
+    ] as const;
+    thrown = runInNewContext('new TypeError("inner", { cause: new Error("root") })');
+    const foreign = await run(throwing, [...ops]);
+    expect(foreign[1]).toMatchObject({ ok: false, error: { kind: "defect", message: "TypeError: inner\ncaused by: root" } });
+    thrown = { message: "x".repeat(5000) };
+    const long = await run(throwing, [...ops]);
+    const message = (long[1] as { error: { message: string } }).error.message;
+    expect(message).toHaveLength(4096);
+    expect(message.endsWith("…")).toBe(true);
   });
 
   test("close ends the trial", async () => {
