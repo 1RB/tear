@@ -75,15 +75,21 @@ fn claim_replay_token(token: &str, test_id: &str) -> Result<(), String> {
 impl RunEnv for StdEnv {
     fn overrides(&mut self) -> Result<EnvOverrides, String> {
         let replay_token = var("PBT_REPLAY");
-        let seed = var("PBT_SEED").map(|s| parse_seed_str(&s)).transpose()?;
+        // PBT_SEED and PBT_MAX_RUNS are ignored under PBT_REPLAY (§12.1), even when invalid.
+        let (seed, max_runs) = if replay_token.is_some() {
+            (None, None)
+        } else {
+            let seed = var("PBT_SEED").map(|s| parse_seed_str(&s)).transpose()?;
+            let max_runs = match std::env::var("PBT_MAX_RUNS") {
+                Ok(raw) => parse_max_runs(&raw)?,
+                Err(_) => None,
+            };
+            (seed, max_runs)
+        };
         let show_stats =
             var("PBT_STATS").is_some_and(|t| t == "1" || t.eq_ignore_ascii_case("true"));
         let max_value_chars = match std::env::var("PBT_MAX_VALUE_CHARS") {
             Ok(raw) => parse_max_value_chars(&raw)?,
-            Err(_) => None,
-        };
-        let max_runs = match std::env::var("PBT_MAX_RUNS") {
-            Ok(raw) => parse_max_runs(&raw)?,
             Err(_) => None,
         };
         Ok(EnvOverrides {
