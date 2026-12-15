@@ -972,6 +972,17 @@ impl<'a> Trial<'a> {
         }
     }
 
+    /// Fill a step's failures once from the trial's recorded failures, or the failure's message.
+    fn fill_step_failures(&mut self, step: &mut SystemStep, failure: &SystemFailureKind) {
+        if step.failures.is_empty() {
+            step.failures = if self.step_failures.is_empty() {
+                vec![failure.message()]
+            } else {
+                std::mem::take(&mut self.step_failures)
+            };
+        }
+    }
+
     /// A failing reply: reported at the step it arrived, naming the send's step.
     fn reply_failure(
         &mut self,
@@ -1869,6 +1880,9 @@ pub(crate) async fn run_trial(
             Ok(snap) => {
                 boot_snapshot = snap;
                 if let Err(f) = trial.check_pending(false) {
+                    if let Some(step) = steps.last_mut() {
+                        trial.fill_step_failures(step, &f);
+                    }
                     trial.failure = Some(*f);
                 }
             }
@@ -1885,6 +1899,9 @@ pub(crate) async fn run_trial(
 
     if trial.failure.is_none() && !trial.masked_clean && !trial.stop_batch {
         if let Err(f) = trial.check_pending(true) {
+            if let Some(step) = steps.last_mut() {
+                trial.fill_step_failures(step, &f);
+            }
             trial.failure = Some(*f);
         }
     }
@@ -2400,13 +2417,7 @@ async fn run_stepper(
             }
         }
         if let Some(failure) = &failure {
-            if step.failures.is_empty() {
-                step.failures = if trial.step_failures.is_empty() {
-                    vec![failure.message()]
-                } else {
-                    std::mem::take(&mut trial.step_failures)
-                };
-            }
+            trial.fill_step_failures(&mut step, failure);
         }
         let next = if failure.is_none() && !trial.masked_clean && !trial.stop_batch {
             match trial.driver_choices(&snapshots).await {

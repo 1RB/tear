@@ -5,8 +5,9 @@
 use serde_json::{json, Value};
 use tear_mbt_core::schedule::ScheduleSpec;
 use tear_mbt_core::system::{
-    drive_system, explore_system, replay_system, HostReply, Links, SystemAdapter, SystemAnswer,
-    SystemConfig, SystemFailureKind, SystemNeed, SystemReply, SystemRunConfig, TurnItem,
+    drive_system, explore_system, replay_system, HostReply, Links, StepCommand, StepNext,
+    SystemAdapter, SystemAnswer, SystemConfig, SystemFailureKind, SystemNeed, SystemReply,
+    SystemRunConfig, SystemStepper, TurnItem,
 };
 use tear_protocol::{DriverReply, DriverReplyOutcome, Sent};
 
@@ -372,6 +373,23 @@ fn a_held_message_does_not_excuse_a_send_pending_at_the_end() {
         "{:?}",
         failure.origin
     );
+    let message = failure.kind.message();
+    assert_eq!(
+        failure.steps[0].failures,
+        vec![message.clone()],
+        "the end-of-trial pending act is reported on the last step"
+    );
+    let replay = drive_system(
+        replay_system(&system(), &rc, &failure.replay_token).expect("a token"),
+        &mut Held::default(),
+    );
+    let replay_failure = replay.failure.expect("the replay fails");
+    assert_eq!(replay_failure.0.operator, "pending-act:app:held");
+    assert_eq!(
+        replay.steps[0].failures,
+        vec![message],
+        "the replayed end-of-trial pending act keeps its step failure"
+    );
 
     let rc = SystemRunConfig {
         allow_pending: true,
@@ -470,4 +488,58 @@ fn an_aborted_call_cannot_explain_a_stuck_send() {
         .failure
         .expect("the reset left nothing to wait for");
     assert_eq!(failure.origin.operator, "pending-act:app:fetch");
+    let message = failure.kind.message();
+    assert_eq!(
+        failure.steps[0].failures,
+        vec![message.clone()],
+        "the explored failure reports the pending act on its step"
+    );
+
+    let replay = drive_system(
+        replay_system(&sys, &rc, &failure.replay_token).expect("a token"),
+        &mut Waiting { abort: true },
+    );
+    let replay_failure = replay.failure.expect("the replay fails");
+    assert_eq!(replay_failure.0.operator, "pending-act:app:fetch");
+    assert_eq!(
+        replay.steps[0].failures,
+        vec![failure.kind.message()],
+        "the replayed failure reports the pending act on its step"
+    );
+
+    let mut stepper = SystemStepper::new(&sys, &rc, 1);
+    let mut hosts = Waiting { abort: true };
+    let booted = loop {
+        match stepper.next() {
+            StepNext::Need(need) => stepper.report(hosts.answer(need)),
+            StepNext::Booted(boot) => break boot,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(booted.failure.is_none(), "{:?}", booted.failure);
+    stepper.send(StepCommand::Step {
+        choice: 0,
+        frame: None,
+    });
+    let stepped = loop {
+        match stepper.next() {
+            StepNext::Need(need) => stepper.report(hosts.answer(need)),
+            StepNext::Stepped(step) => break step,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let stepped_failure = stepped.failure.expect("the stepper sees the pending act");
+    assert_eq!(stepped_failure.message(), message);
+    assert_eq!(
+        replay.steps[0].failures, stepped.step.failures,
+        "replay and stepper report the same pending-act failure on the step"
+    );
+    stepper.send(StepCommand::Close);
+    loop {
+        match stepper.next() {
+            StepNext::Need(need) => stepper.report(hosts.answer(need)),
+            StepNext::Closed => break,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }
