@@ -491,8 +491,10 @@ fn progress(test: &dyn ErasedTest, trial: &dyn Any) -> (usize, u64) {
     let Some(scheduler) = test.scheduler(trial) else {
         return (0, 0);
     };
-    let log = scheduler.lock().unwrap_or_else(|e| e.into_inner()).log();
-    (log.decisions.len(), log.forced)
+    scheduler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .progress()
 }
 
 fn worked(test: &dyn ErasedTest, trial: &dyn Any, before: (usize, u64)) -> bool {

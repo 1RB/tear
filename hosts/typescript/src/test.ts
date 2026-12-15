@@ -30,6 +30,7 @@ import {
   encodeSystemReply,
 } from "./system/protocol.ts";
 import type { Schedule, ScheduleLog } from "./protocol.ts";
+import type { SchedulerProgress } from "./schedule.ts";
 import { raw, rawMacrotask } from "./system/raw.ts";
 import { extraProcesses } from "./processes.ts";
 import { isRing1Active } from "./system/tear-shm.ts";
@@ -102,6 +103,8 @@ export interface HostScheduler {
   /** Starts a request; `continuation` is true for a later request of the same step (its turn). */
   begin(schedule: Schedule | undefined, continuation?: boolean): void;
   log(): ScheduleLog;
+  /** Cheap scheduling progress counters; defaults to reading `log()` when absent. */
+  progress?(): SchedulerProgress;
   settle(): Promise<SchedulerSettle>;
   /**
    * Holds choice points while no request is driving the step, so nothing the app starts between
@@ -711,6 +714,14 @@ function streamOf(scheduler: HostScheduler): DecisionStream {
   return scheduler.stream ?? "runtime";
 }
 
+/** A scheduler's progress counters without copying its log when it can report them cheaply. */
+function schedulerProgress(scheduler: HostScheduler): SchedulerProgress {
+  const progress = scheduler.progress?.();
+  if (progress !== undefined) return progress;
+  const log = scheduler.log();
+  return { decisions: log.decisions.length, forced: log.forced ?? 0 };
+}
+
 interface Recorded {
   readonly command: Command;
   readonly local: { readonly host: string; readonly action: unknown; readonly sent: Sent } | undefined;
@@ -1303,14 +1314,14 @@ export class LocalTrial {
       // the gap before this request is caught as leaked work instead of being released unlogged.
       for (const entry of this.entries) {
         for (const scheduler of entry.schedulers) {
-          const before = scheduler.log();
+          const before = schedulerProgress(scheduler);
           const out = await this.executor.run(entry.name, () => scheduler.settle(), false);
           if (!out.settled) {
             this.abortSchedulers();
             throw noQuiet(out);
           }
-          const after = scheduler.log();
-          if (after.decisions.length > before.decisions.length || (after.forced ?? 0) > (before.forced ?? 0)) {
+          const after = schedulerProgress(scheduler);
+          if (after.decisions > before.decisions || after.forced > before.forced) {
             throw new Failed("settle-did-work", "the app did work while it was only being observed");
           }
         }

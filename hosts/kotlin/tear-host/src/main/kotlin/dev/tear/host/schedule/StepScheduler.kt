@@ -52,6 +52,60 @@ private class SplitMix64(private var state: ULong) {
     }
 }
 
+private data class LabelKey(val names: List<String>, val nth: Int)
+
+private class ReplayIndex(
+    val byAt: HashMap<Int, MutableList<Int>>,
+    val byLabel: HashMap<LabelKey, MutableList<Int>>,
+    val hasLabels: Boolean,
+)
+
+private sealed class IdKey {
+    data class Numeric(val trimmed: String, val rawLength: Int) : IdKey()
+    data class Text(val bytes: ByteArray) : IdKey()
+}
+
+private data class KeyedTask(val task: Task, val rank: Int, val key: IdKey)
+
+private fun isAsciiDigitsId(value: String): Boolean =
+    value.isNotEmpty() && value.all { it in '0'..'9' }
+
+private fun idKey(value: String): IdKey =
+    if (isAsciiDigitsId(value)) {
+        IdKey.Numeric(value.trimStart('0'), value.length)
+    } else {
+        IdKey.Text(value.toByteArray(Charsets.UTF_8))
+    }
+
+private fun compareIdKeys(a: IdKey, b: IdKey): Int = when {
+    a is IdKey.Numeric && b is IdKey.Numeric -> {
+        val byValue = a.trimmed.length.compareTo(b.trimmed.length)
+        if (byValue != 0) {
+            byValue
+        } else {
+            val byDigits = a.trimmed.compareTo(b.trimmed)
+            if (byDigits != 0) byDigits else a.rawLength.compareTo(b.rawLength)
+        }
+    }
+    a is IdKey.Numeric -> -1
+    b is IdKey.Numeric -> 1
+    else -> {
+        val ab = (a as IdKey.Text).bytes
+        val bb = (b as IdKey.Text).bytes
+        val limit = minOf(ab.size, bb.size)
+        var result = 0
+        for (i in 0 until limit) {
+            val x = ab[i].toInt() and 0xFF
+            val y = bb[i].toInt() and 0xFF
+            if (x != y) {
+                result = x.compareTo(y)
+                break
+            }
+        }
+        if (result != 0) result else ab.size.compareTo(bb.size)
+    }
+}
+
 /**
  * Decides which runnable task runs at each scheduling point of one step and records the
  * decisions. The rule every strategy shares: runnable tasks in ascending id order (numeric ids
@@ -68,6 +122,8 @@ class StepScheduler(
     private var used: BooleanArray = BooleanArray(0)
     private val occurrences = HashMap<List<String>, Int>()
     private val demoted = ArrayList<String>()
+    private val demotedRanks = HashMap<String, Int>()
+    private var replayIndex: ReplayIndex? = null
     private val decisions = ArrayList<ScheduleDecision>()
     private val labels = LinkedHashMap<String, String>()
     private var forced: ULong = 0uL
@@ -80,6 +136,8 @@ class StepScheduler(
         used = BooleanArray(0)
         occurrences.clear()
         demoted.clear()
+        demotedRanks.clear()
+        replayIndex = null
         decisions.clear()
         labels.clear()
         forced = 0uL
@@ -101,6 +159,20 @@ class StepScheduler(
         val replay = schedule as? Schedule.Replay
         if (replay != null) {
             used = BooleanArray(replay.replay.size)
+            val byAt = HashMap<Int, MutableList<Int>>()
+            val byLabel = HashMap<LabelKey, MutableList<Int>>()
+            var hasLabels = false
+            replay.replay.forEachIndexed { i, decision ->
+                val among = decision.among
+                if (among != null) {
+                    hasLabels = true
+                    val key = LabelKey(among.sorted(), decision.nth ?: 1)
+                    byLabel.getOrPut(key) { ArrayList() }.add(i)
+                } else {
+                    byAt.getOrPut(decision.at) { ArrayList() }.add(i)
+                }
+            }
+            replayIndex = ReplayIndex(byAt, byLabel, hasLabels)
         }
         this.schedule = schedule
     }
@@ -110,17 +182,19 @@ class StepScheduler(
 
     /** The runnable tasks in the default order. */
     fun order(runnable: List<Task>): List<Task> {
-        fun rank(task: Task): Int = demoted.indexOf(task.id)
-        return runnable.sortedWith { a, b ->
-            val ra = rank(a)
-            val rb = rank(b)
+        val keyed = runnable.map { task ->
+            KeyedTask(task, demotedRanks[task.id] ?: -1, idKey(task.id))
+        }
+        return keyed.sortedWith { a, b ->
+            val ra = a.rank
+            val rb = b.rank
             when {
-                ra < 0 && rb < 0 -> compareIds(a.id, b.id)
+                ra < 0 && rb < 0 -> compareIdKeys(a.key, b.key)
                 ra < 0 -> -1
                 rb < 0 -> 1
                 else -> ra.compareTo(rb)
             }
-        }
+        }.map { it.task }
     }
 
     /**
@@ -135,23 +209,27 @@ class StepScheduler(
         }
         val ordered = order(runnable)
         val n = ordered.size
-        val names = ordered.map { it.name() }
-        val key = names.sorted()
-        val nth = (occurrences[key] ?: 0) + 1
-        occurrences[key] = nth
         val point = decisions.size
         var index = 0
 
         when (val active = schedule) {
             is Schedule.Replay -> {
-                val byLabel = findByLabel(active.replay, used, key, nth)
-                if (byLabel != null) {
-                    used[byLabel] = true
-                    index = resolveLabel(active.replay[byLabel], names)
-                } else {
-                    val byIndex = active.replay.indices.firstOrNull { i ->
-                        !used[i] && active.replay[i].among == null && active.replay[i].at == point
+                val indexState = replayIndex
+                var labelHit = false
+                if (indexState != null && indexState.hasLabels) {
+                    val names = ordered.map { it.name() }
+                    val key = names.sorted()
+                    val nth = (occurrences[key] ?: 0) + 1
+                    occurrences[key] = nth
+                    val byLabel = indexState.byLabel[LabelKey(key, nth)]?.firstOrNull { !used[it] }
+                    if (byLabel != null) {
+                        used[byLabel] = true
+                        index = resolveLabel(active.replay[byLabel], names)
+                        labelHit = true
                     }
+                }
+                if (!labelHit) {
+                    val byIndex = indexState?.byAt?.get(point)?.firstOrNull { !used[it] }
                     if (byIndex != null) {
                         used[byIndex] = true
                         index = active.replay[byIndex].pick.coerceIn(0, n - 1)
@@ -180,10 +258,12 @@ class StepScheduler(
             val leader = ordered[0].id
             demoted.removeAll { it == leader }
             demoted.add(leader)
+            demotedRanks.clear()
+            demoted.forEachIndexed { rank, id -> demotedRanks[id] = rank }
         }
         for (task in ordered) {
             val label = task.label
-            if (label != null) labels[task.id] = label
+            if (label != null && labels[task.id] != label) labels[task.id] = label
         }
         decisions.add(ScheduleDecision(pick = index, runnable = ordered.map { it.id }))
         val chosen = ordered[index]
@@ -208,20 +288,14 @@ class StepScheduler(
         forced = forced,
     )
 
-    private fun findByLabel(
-        replay: List<ReplayDecision>,
-        used: BooleanArray,
-        key: List<String>,
-        nth: Int,
-    ): Int? {
-        replay.forEachIndexed { i, decision ->
-            if (used[i]) return@forEachIndexed
-            val among = decision.among ?: return@forEachIndexed
-            if ((decision.nth ?: 1) != nth) return@forEachIndexed
-            if (among.sorted() == key) return i
-        }
-        return null
-    }
+    /** The number of choice points recorded so far. */
+    fun decisionCount(): Int = decisions.size
+
+    /** The number of forced (single-runnable) points counted so far. */
+    fun forcedCount(): ULong = forced
+
+    /** How much scheduling work has been recorded, without copying the log. */
+    fun progress(): Long = decisions.size.toLong() + forced.toLong()
 
     private fun resolveLabel(decision: ReplayDecision, names: List<String>): Int {
         val among = decision.among ?: return 0
@@ -242,37 +316,4 @@ class StepScheduler(
         return names.indexOfFirst { it == target }.takeIf { it >= 0 } ?: 0
     }
 
-    /**
-     * Orders task ids as `tear-protocol` and `@tear/host` do: numeric-only ids first, in numeric
-     * order (equal values break by raw length, so "0" sorts before "00"), then other ids by their
-     * UTF-8 bytes. A strict total order, so the reported order never decides it.
-     */
-    private fun compareIds(a: String, b: String): Int {
-        val aNumeric = isAsciiDigits(a)
-        val bNumeric = isAsciiDigits(b)
-        if (aNumeric && bNumeric) return compareNumericIds(a, b)
-        if (aNumeric != bNumeric) return if (aNumeric) -1 else 1
-        val ba = a.toByteArray(Charsets.UTF_8)
-        val bb = b.toByteArray(Charsets.UTF_8)
-        val limit = minOf(ba.size, bb.size)
-        for (i in 0 until limit) {
-            val x = ba[i].toInt() and 0xFF
-            val y = bb[i].toInt() and 0xFF
-            if (x != y) return x.compareTo(y)
-        }
-        return ba.size.compareTo(bb.size)
-    }
-
-    private fun isAsciiDigits(value: String): Boolean =
-        value.isNotEmpty() && value.all { it in '0'..'9' }
-
-    private fun compareNumericIds(a: String, b: String): Int {
-        val aTrimmed = a.trimStart('0')
-        val bTrimmed = b.trimStart('0')
-        val byValue = aTrimmed.length.compareTo(bTrimmed.length)
-        if (byValue != 0) return byValue
-        val byDigits = aTrimmed.compareTo(bTrimmed)
-        if (byDigits != 0) return byDigits
-        return a.length.compareTo(b.length)
-    }
 }
