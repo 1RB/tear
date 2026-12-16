@@ -1,5 +1,6 @@
 package dev.tear.host
 
+import dev.tear.host.schedule.ReplayDecision
 import dev.tear.host.schedule.Schedule
 import dev.tear.host.schedule.ScheduleKind
 import dev.tear.host.schedule.StepScheduler
@@ -23,6 +24,45 @@ class StepSchedulerTest {
 
     private fun strategy(kind: ScheduleKind, seed: ULong, depth: Int? = null, points: Int? = null) =
         Schedule.Strategy(strategy = kind, seed = seed, depth = depth, points = points)
+
+    @Test
+    fun aLaterRequestOfTheSameStepContinuesItsStrategyAndANewStepStartsOver() {
+        val schedule = Schedule.Strategy(
+            strategy = ScheduleKind.PCT,
+            seed = 6uL,
+            depth = 2,
+            points = 2,
+        )
+        val scheduler = StepScheduler()
+        scheduler.begin(schedule)
+        assertEquals("3", tasks("1", "2", "3").let { it[scheduler.pick(it)].id })
+        // The step's next request: point 1 is not the change point (0), so the default order
+        // runs. The engine's `points` estimate may have grown; the same step keeps its change
+        // points and PRNG.
+        scheduler.begin(
+            Schedule.Strategy(strategy = ScheduleKind.PCT, seed = 6uL, depth = 2, points = 8),
+            continuation = true,
+        )
+        assertEquals("2", tasks("2", "3").let { it[scheduler.pick(it)].id })
+        // A new step draws change point 0 again and runs the third task.
+        scheduler.begin(schedule)
+        assertEquals("3", tasks("1", "2", "3").let { it[scheduler.pick(it)].id })
+    }
+
+    @Test
+    fun aReplaysTurnKeepsTheActsDemotionsAndANewStepDoesNot() {
+        val scheduler = StepScheduler()
+        scheduler.begin(
+            Schedule.Replay(
+                listOf(ReplayDecision(at = 0, pick = 1)),
+            ),
+        )
+        assertEquals("2", tasks("1", "2").let { it[scheduler.pick(it)].id })
+        scheduler.begin(Schedule.Replay(emptyList()), continuation = true)
+        assertEquals("3", tasks("1", "3").let { it[scheduler.pick(it)].id })
+        scheduler.begin(Schedule.Replay(emptyList()))
+        assertEquals("1", tasks("1", "3").let { it[scheduler.pick(it)].id })
+    }
 
     @Test
     fun drawsTheSameDecisionsAsRustAndTypeScript() {
