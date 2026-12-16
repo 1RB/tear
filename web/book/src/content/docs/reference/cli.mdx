@@ -304,7 +304,7 @@ One test produces the batch report directly:
 }
 ```
 
-With several tests, the top level is `{ "status", "masked", "tests": [{ "test", "status", "report" }], "elapsedMs" }`. Replay reports use `"operation": "replay"` and add `identical`, `reproducedFailure` and `steps`; shrink reports use `"operation": "shrink"` and add `unshrunkSteps`, `shrunkSteps` and `shrinkTrials`.
+With several tests, the top level is `{ "status", "masked", "tests": [{ "test", "status", "report" }], "elapsedMs" }`. Replay reports use `"operation": "replay"` and add `identical`, `reproducedFailure` and `steps`; shrink reports use `"operation": "shrink"` and add `unshrunkSteps`, `shrunkSteps` and `shrinkTrials`. When a test calls `w.collect` or declares `cover`, the report adds `labels` (each with `tag`, `trials`, `steps`, `percent` and a `witness`), `labelsDropped` (a number; `labelsDroppedAtLeast: true` when the dropped-key set filled), `coverage`, and `coverageFailure` on a failed or inconclusive cover verdict; replay steps carry `labels`/`bootLabels` when present.
 
 ## tear export
 
