@@ -123,6 +123,7 @@ pub struct StepScheduler {
     decisions: Vec<ScheduleDecision>,
     labels: BTreeMap<String, String>,
     forced: u64,
+    total_choices: u64,
 }
 
 impl Default for StepScheduler {
@@ -146,11 +147,53 @@ impl StepScheduler {
             decisions: Vec::new(),
             labels: BTreeMap::new(),
             forced: 0,
+            total_choices: 0,
         }
     }
 
     /// Starts a step with tear's schedule (`None`: the default order).
     pub fn begin(&mut self, schedule: Option<Schedule>) {
+        self.begin_with_continuation(schedule, false);
+    }
+
+    /// Starts a request with tear's schedule. A step has several requests, its act and then its
+    /// turn; the turn is a `continuation`. A continuation keeps the step's demotions, so a
+    /// replay's turn orders its statements as the recorded one did, and under the same strategy
+    /// it also keeps the PCT change points, choice counter and PRNG: the turn must not re-apply a
+    /// change point the act already spent. Only the request's own decision log starts over. The
+    /// engine's `points` estimate may grow between the act and the turn; that is the same step,
+    /// so a continuation never compares it.
+    pub fn begin_with_continuation(&mut self, schedule: Option<Schedule>, continuation: bool) {
+        if continuation {
+            let current = match &self.schedule {
+                Some(Schedule::Strategy { strategy, .. }) => Some(*strategy),
+                _ => None,
+            };
+            let next = match &schedule {
+                Some(Schedule::Strategy { strategy, .. }) => Some(*strategy),
+                _ => None,
+            };
+            if let (Some(current), Some(next)) = (current, next) {
+                if current == next {
+                    self.schedule = schedule;
+                    self.decisions.clear();
+                    self.labels.clear();
+                    self.forced = 0;
+                    return;
+                }
+            }
+            let demoted = std::mem::take(&mut self.demoted);
+            self.reset(schedule);
+            self.demoted = demoted;
+            for (rank, id) in self.demoted.iter().enumerate() {
+                self.demoted_rank.insert(id.clone(), rank);
+            }
+            return;
+        }
+        self.reset(schedule);
+    }
+
+    fn reset(&mut self, schedule: Option<Schedule>) {
         *self = Self::new(self.opts);
         if let Some(Schedule::Strategy {
             strategy,
@@ -229,7 +272,8 @@ impl StepScheduler {
         }
         let ordered = self.order(runnable);
         let n = ordered.len();
-        let point = self.decisions.len();
+        let point = self.total_choices;
+        self.total_choices += 1;
         let mut idx = 0usize;
         match &self.schedule {
             Some(Schedule::Replay { replay, .. }) => {
@@ -273,7 +317,7 @@ impl StepScheduler {
                         }
                     }
                     ScheduleKind::Pct => {
-                        if self.change_points.contains(&(point as u64)) {
+                        if self.change_points.contains(&point) {
                             idx = 1 + rng.below(n as u64 - 1) as usize;
                         }
                     }
@@ -690,6 +734,48 @@ mod tests {
             "charge",
             "the index now points at an audit choice"
         );
+    }
+
+    #[test]
+    fn a_later_request_of_the_same_step_continues_its_strategy_and_a_new_step_starts_over() {
+        let schedule = strategy(ScheduleKind::Pct, 6, Some(2), Some(2));
+        let mut s = StepScheduler::default();
+        s.begin(Some(schedule.clone()));
+        let ts = tasks(&["1", "2", "3"]);
+        assert_eq!(ts[s.pick(&ts)].id, "3");
+        // The step's next request: point 1 is not the change point (0), so the default order
+        // runs. The engine's `points` estimate may have grown; the same step keeps its change
+        // points and PRNG.
+        s.begin_with_continuation(Some(strategy(ScheduleKind::Pct, 6, Some(2), Some(8))), true);
+        let ts = tasks(&["2", "3"]);
+        assert_eq!(ts[s.pick(&ts)].id, "2");
+        // A new step draws change point 0 again and runs the third task.
+        s.begin(Some(schedule));
+        let ts = tasks(&["1", "2", "3"]);
+        assert_eq!(ts[s.pick(&ts)].id, "3");
+    }
+
+    #[test]
+    fn a_replays_turn_keeps_the_acts_demotions_and_a_new_step_does_not() {
+        let mut s = StepScheduler::default();
+        s.begin(Some(by_index(&[(0, 1)])));
+        let ts = tasks(&["1", "2"]);
+        assert_eq!(ts[s.pick(&ts)].id, "2");
+        s.begin_with_continuation(
+            Some(Schedule::Replay {
+                replay: Vec::new(),
+                calls: None,
+            }),
+            true,
+        );
+        let ts = tasks(&["1", "3"]);
+        assert_eq!(ts[s.pick(&ts)].id, "3");
+        s.begin(Some(Schedule::Replay {
+            replay: Vec::new(),
+            calls: None,
+        }));
+        let ts = tasks(&["1", "3"]);
+        assert_eq!(ts[s.pick(&ts)].id, "1");
     }
 
     #[test]

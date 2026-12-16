@@ -29,6 +29,45 @@ class StepSchedulerTest {
         Schedule.Strategy(strategy = kind, seed = seed, depth = depth, points = points)
 
     @Test
+    fun aLaterRequestOfTheSameStepContinuesItsStrategyAndANewStepStartsOver() {
+        val schedule = Schedule.Strategy(
+            strategy = ScheduleKind.PCT,
+            seed = 6uL,
+            depth = 2,
+            points = 2,
+        )
+        val scheduler = StepScheduler()
+        scheduler.begin(schedule)
+        assertEquals("3", tasks("1", "2", "3").let { it[scheduler.pick(it)].id })
+        // The step's next request: point 1 is not the change point (0), so the default order
+        // runs. The engine's `points` estimate may have grown; the same step keeps its change
+        // points and PRNG.
+        scheduler.begin(
+            Schedule.Strategy(strategy = ScheduleKind.PCT, seed = 6uL, depth = 2, points = 8),
+            continuation = true,
+        )
+        assertEquals("2", tasks("2", "3").let { it[scheduler.pick(it)].id })
+        // A new step draws change point 0 again and runs the third task.
+        scheduler.begin(schedule)
+        assertEquals("3", tasks("1", "2", "3").let { it[scheduler.pick(it)].id })
+    }
+
+    @Test
+    fun aReplaysTurnKeepsTheActsDemotionsAndANewStepDoesNot() {
+        val scheduler = StepScheduler()
+        scheduler.begin(
+            Schedule.Replay(
+                listOf(ReplayDecision(at = 0, pick = 1)),
+            ),
+        )
+        assertEquals("2", tasks("1", "2").let { it[scheduler.pick(it)].id })
+        scheduler.begin(Schedule.Replay(emptyList()), continuation = true)
+        assertEquals("3", tasks("1", "3").let { it[scheduler.pick(it)].id })
+        scheduler.begin(Schedule.Replay(emptyList()))
+        assertEquals("1", tasks("1", "3").let { it[scheduler.pick(it)].id })
+    }
+
+    @Test
     fun drawsTheSameDecisionsAsRustAndTypeScript() {
         val random = drive(
             StepScheduler(),
@@ -352,8 +391,23 @@ class StepSchedulerTest {
         return shuffled(rng, replay)
     }
 
+    private fun addressed(log: ScheduleLog): List<ReplayDecision> {
+        val seen = HashMap<List<String>, Int>()
+        val out = ArrayList<ReplayDecision>()
+        log.decisions.forEachIndexed { index, decision ->
+            val names = decision.runnable.map { log.name(it) }
+            val key = names.sorted()
+            val nth = (seen[key] ?: 0) + 1
+            seen[key] = nth
+            if (decision.pick != 0) {
+                out.add(ReplayDecision(at = index, pick = decision.pick, among = names, nth = nth))
+            }
+        }
+        return out
+    }
+
     private fun labelReplayFromLog(log: ScheduleLog, rng: EquivalenceRng): List<ReplayDecision> {
-        val replay = log.addressed().toMutableList()
+        val replay = addressed(log).toMutableList()
         for (i in replay.indices) {
             val d = replay[i]
             when (rng.below(4)) {
@@ -386,7 +440,7 @@ class StepSchedulerTest {
             for (step in 0 until 6) {
                 val schedule: Schedule? = when (step) {
                     0 -> null
-                    1 -> Schedule.defaultOrder()
+                    1 -> Schedule.Replay(emptyList())
                     2 -> Schedule.Strategy(ScheduleKind.RANDOM, rng.next())
                     3 -> Schedule.Strategy(
                         ScheduleKind.PCT,
@@ -405,7 +459,6 @@ class StepSchedulerTest {
                     val b = naive.pick(runnable)
                     assertEquals("seed=$seed step=$step pick=$pick", b, a)
                     assertEquals(naive.order(runnable).map { it.id }, actual.order(runnable).map { it.id })
-                    assertEquals(naive.unmatched(), actual.unmatched())
                     val actualLog = actual.log()
                     assertEquals(naive.log(), actualLog)
                     assertEquals(actualLog.decisions.size, actual.decisionCount())

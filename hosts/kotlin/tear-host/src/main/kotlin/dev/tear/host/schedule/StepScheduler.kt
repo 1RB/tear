@@ -127,9 +127,39 @@ class StepScheduler(
     private val decisions = ArrayList<ScheduleDecision>()
     private val labels = LinkedHashMap<String, String>()
     private var forced: ULong = 0uL
+    private var totalChoices: ULong = 0uL
 
-    /** Starts a step with tear's schedule (`null`: the default order). */
-    fun begin(schedule: Schedule?) {
+    /**
+     * Starts a request with tear's schedule (`null`: the default order). A step has several
+     * requests, its act and then its turn; the turn is a `continuation`. A continuation keeps
+     * the step's demotions, so a replay's turn orders its statements as the recorded one did,
+     * and under the same strategy it also keeps the PCT change points, choice counter and PRNG:
+     * the turn must not re-apply a change point the act already spent. Only the request's own
+     * decision log starts over. The engine's `points` estimate may grow between the act and the
+     * turn; that is the same step, so a continuation never compares it.
+     */
+    @JvmOverloads
+    fun begin(schedule: Schedule?, continuation: Boolean = false) {
+        if (continuation) {
+            val current = this.schedule as? Schedule.Strategy
+            val next = schedule as? Schedule.Strategy
+            if (current != null && next != null && current.strategy == next.strategy) {
+                this.schedule = schedule
+                decisions.clear()
+                labels.clear()
+                forced = 0uL
+                return
+            }
+            val savedDemoted = ArrayList(demoted)
+            reset(schedule)
+            demoted.addAll(savedDemoted)
+            demoted.forEachIndexed { rank, id -> demotedRanks[id] = rank }
+            return
+        }
+        reset(schedule)
+    }
+
+    private fun reset(schedule: Schedule?) {
         this.schedule = null
         rng = null
         changePoints.clear()
@@ -141,6 +171,7 @@ class StepScheduler(
         decisions.clear()
         labels.clear()
         forced = 0uL
+        totalChoices = 0uL
 
         val strategy = schedule as? Schedule.Strategy
         if (strategy != null) {
@@ -177,9 +208,6 @@ class StepScheduler(
         this.schedule = schedule
     }
 
-    /** The round size the step's schedule announced: wait for that many calls before running. */
-    fun expectedCalls(): Int = schedule?.calls?.coerceAtLeast(1) ?: 1
-
     /** The runnable tasks in the default order. */
     fun order(runnable: List<Task>): List<Task> {
         val keyed = runnable.map { task ->
@@ -209,7 +237,8 @@ class StepScheduler(
         }
         val ordered = order(runnable)
         val n = ordered.size
-        val point = decisions.size
+        val point = totalChoices
+        totalChoices += 1uL
         var index = 0
 
         when (val active = schedule) {
@@ -229,7 +258,8 @@ class StepScheduler(
                     }
                 }
                 if (!labelHit) {
-                    val byIndex = indexState?.byAt?.get(point)?.firstOrNull { !used[it] }
+                    val byAtKey = if (point <= Int.MAX_VALUE.toULong()) point.toInt() else null
+                    val byIndex = byAtKey?.let { indexState?.byAt?.get(it) }?.firstOrNull { !used[it] }
                     if (byIndex != null) {
                         used[byIndex] = true
                         index = active.replay[byIndex].pick.coerceIn(0, n - 1)
@@ -245,7 +275,7 @@ class StepScheduler(
                         }
                     }
                     ScheduleKind.PCT -> {
-                        if (changePoints.contains(point.toULong())) {
+                        if (changePoints.contains(point)) {
                             index = 1 + random.below((n - 1).toULong()).toInt()
                         }
                     }
@@ -268,17 +298,6 @@ class StepScheduler(
         decisions.add(ScheduleDecision(pick = index, runnable = ordered.map { it.id }))
         val chosen = ordered[index]
         return runnable.indexOfFirst { it === chosen }.takeIf { it >= 0 } ?: runnable.indexOf(chosen)
-    }
-
-    /**
-     * The replay's decisions addressed by label that matched no choice point so far (the code
-     * renamed a task, or the race moved). They never apply by index on the way.
-     */
-    fun unmatched(): List<ReplayDecision> {
-        val active = schedule as? Schedule.Replay ?: return emptyList()
-        return active.replay.filterIndexed { i, decision ->
-            decision.among != null && !used[i]
-        }
     }
 
     /** The step's log so far. */

@@ -52,12 +52,6 @@ public sealed class Choice {
         public override val weight: Int? = null,
     ) : Choice()
 
-    /** The same choice with a weight. */
-    public fun withWeight(weight: Int): Choice = when (this) {
-        is Exact -> copy(weight = weight)
-        is Generated -> copy(weight = weight)
-    }
-
     public companion object {
         /** Offers exactly [action]. */
         public fun exact(action: JsonValue, weight: Int? = null): Choice = Exact(action, weight)
@@ -134,7 +128,11 @@ public class EnvPort internal constructor(private val recorder: Recorder) {
         record("release", "link" to jsonStr(link))
     }
 
-    /** Moves a virtual clock forward by [ms]. */
+    /**
+     * Moves the trial's clock forward by [ms], as tear's recorded `advance` command. This is the
+     * only way a test moves time, matching the Rust and Swift helpers: tear advances the trial
+     * clock and the host's clock follows the next request's `nowNs`.
+     */
     public fun advance(ms: Long) {
         require(ms >= 0) { "env.advance: ms is 0 or more, not " + ms }
         record("advance", "by" to jsonObj("ms" to jsonLong(ms)))
@@ -172,7 +170,8 @@ public class EnvPort internal constructor(private val recorder: Recorder) {
  * calls, this step's events, and the handles an act records commands with.
  *
  * The world is rebuilt for every hook call. In [TearTest.choices] and [TearTest.check] it is
- * read-only: [send], [replyService] and [env] fail the step rather than doing anything.
+ * read-only: [send], [replyService] and [env] fail the step rather than doing anything. Tests
+ * move time with [env]'s [EnvPort.advance]; the trial advances [clock] to each request's [nowNs].
  */
 public class World<S> internal constructor(
     /** The test's own state, written back to the trial after the hook returns. */
@@ -239,13 +238,6 @@ public class World<S> internal constructor(
             return
         }
         recorder.commands.add(Recorded.Command(CommandWire.ServiceReply(service, call, part)))
-    }
-
-    /** Moves the trial's clock forward by [ms], running the timers that fall due. */
-    public fun advance(ms: Long) {
-        require(ms >= 0) { "advance: ms is 0 or more, not " + ms }
-        val target = nowNs + ms.toULong() * 1_000_000u
-        if (target > clock.nowNs) clock.advanceTo(target)
     }
 
     /** The live app a host opened. */

@@ -317,8 +317,8 @@ internal class GenericTrial<S>(
     override fun turn(calls: List<OpenCall>, nowNs: ULong, step: Int, schedule: Schedule?) {
         prepare(calls, nowNs, false)
         recorder.end()
+        beginSchedulers(schedule, continuation = true)
         drainTimers()
-        beginSchedulers(schedule)
         settleHosts()
         changedSinceObserve = true
     }
@@ -405,10 +405,9 @@ internal class GenericTrial<S>(
 
     /**
      * Moves the trial's clock to the latest request's nowNs, running every timer that falls due on
-     * the way. A system clock follows real time itself, so it is left alone.
+     * the way.
      */
     private fun advanceClock() {
-        if (clock is SystemHostClock) return
         if (now <= clock.nowNs) return
         clock.drainDue(now)
         clock.advanceTo(now)
@@ -416,7 +415,6 @@ internal class GenericTrial<S>(
 
     /** Runs the timers already due at the trial's current time, as a turn begins. */
     private fun drainTimers() {
-        if (clock is SystemHostClock) return
         clock.drainDue(now)
     }
 
@@ -564,13 +562,13 @@ internal class GenericTrial<S>(
         return JsonObject(values)
     }
 
-    private fun beginSchedulers(schedule: Schedule?) {
+    private fun beginSchedulers(schedule: Schedule?, continuation: Boolean = false) {
         reportedDecisions = 0
         reportedForced = 0uL
         for ((name, _) in entries) {
             val app = apps[name] ?: continue
             val scheduler: StepScheduler = app.scheduler() ?: continue
-            scheduler.begin(schedule)
+            scheduler.begin(schedule, continuation)
         }
     }
 
