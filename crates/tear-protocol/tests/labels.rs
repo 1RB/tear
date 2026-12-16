@@ -201,3 +201,56 @@ fn test_info_cover_round_trips_and_is_validated() {
     .is_ok());
     assert!(check_labels(&[Label::event("a")]).is_ok());
 }
+
+#[test]
+fn rust_decodes_host_encoded_check_and_open_replies_with_labels() {
+    // Lines produced by the TypeScript, Swift and Kotlin host encoders (pinned in each host's
+    // own wire conformance tests): labels sit at the end of the reply, after state, matching
+    // Rust's ReplyWire order.
+    let ts_check = r#"{"v":4,"id":7,"ok":true,"result":{"ok":true},"idle":true,"out":[],"nextTimerNs":null,"timers":{},"events":[],"done":[],"decisions":{"platform":{"decisions":[],"forced":0},"runtime":{"decisions":[],"forced":0}},"nodes":[],"labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}]}"#;
+    let swift_check = r#"{"v":4,"id":10,"ok":true,"idle":true,"out":[],"nextTimerNs":null,"timers":{"app":null},"events":[],"done":[],"decisions":{"platform":{"decisions":[],"forced":0},"runtime":{"decisions":[],"forced":0}},"nodes":[],"state":{"ok":true},"labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}]}"#;
+    let kotlin_check = r#"{"v":4,"id":7,"ok":true,"idle":true,"out":[],"nextTimerNs":null,"timers":{},"events":[],"done":[],"decisions":{"platform":{"decisions":[],"forced":0},"runtime":{"decisions":[],"forced":0}},"nodes":[],"commands":[{"send":{"host":"edge","action":{"kind":"ping"},"id":"edge#1"}}],"nowNs":"9","labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}]}"#;
+    let ts_driver_check = r#"{"v":4,"id":8,"ok":true,"result":{"ok":true},"labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}]}"#;
+
+    for (name, line) in [
+        ("ts check", ts_check),
+        ("swift check", swift_check),
+        ("kotlin check", kotlin_check),
+    ] {
+        let decoded = decode_reply(format!("{line}\n").as_bytes(), Limits::default())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            decoded.labels,
+            vec![
+                Label::event("rewrite-interrupted"),
+                Label::in_category("phase", "phase-b"),
+            ],
+            "{name}"
+        );
+        let again = encode_reply(&decoded).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&again).trim_end(),
+            line,
+            "{name} re-encoded differently"
+        );
+        // The same reply shape is allowed on open (the boot check's labels).
+        check_reply_labels("open", &decoded).unwrap();
+        check_reply_labels("check", &decoded).unwrap();
+    }
+
+    let decoded =
+        decode_driver_reply(format!("{ts_driver_check}\n").as_bytes(), Limits::default()).unwrap();
+    assert_eq!(
+        decoded.labels,
+        vec![
+            Label::event("rewrite-interrupted"),
+            Label::in_category("phase", "phase-b"),
+        ]
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&encode_driver_reply(&decoded).unwrap()).trim_end(),
+        ts_driver_check
+    );
+    check_driver_reply_labels("check", &decoded).unwrap();
+    assert!(check_driver_reply_labels("open", &decoded).is_err());
+}
