@@ -82,6 +82,7 @@ class StepScheduler(
      * decision log starts over. The engine's `points` estimate may grow between the act and the
      * turn; that is the same step, so a continuation never compares it.
      */
+    @JvmOverloads
     fun begin(schedule: Schedule?, continuation: Boolean = false) {
         if (continuation) {
             val current = this.schedule as? Schedule.Strategy

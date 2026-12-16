@@ -167,6 +167,42 @@ class ServeAndTransportTest {
         }
     }
 
+    /** An app whose act demotes "1" and arms a timer that picks before the turn settles. */
+    private class TimerContinuationApp(
+        private val clock: HostClock,
+        private val timerPicks: MutableList<String>,
+    ) : TearHostApp {
+        private val sched = StepScheduler()
+
+        override fun scheduler(): StepScheduler = sched
+
+        override fun act(action: JsonValue): JsonValue {
+            val chosen = pick(listOf("1", "2"))
+            clock.schedule(0uL) {
+                timerPicks.add(pick(listOf("1", "3")))
+            }
+            return jsonStr(chosen)
+        }
+
+        private fun pick(ids: List<String>): String {
+            val tasks = ids.map { Task(id = it) }
+            return tasks[sched.pick(tasks)].id
+        }
+    }
+
+    private class TimerContinuationTest(
+        private val timerPicks: MutableList<String>,
+    ) : TearTest<Int> {
+        override fun info(): TestInfo = TestInfo(id = "timer-continuation", hosts = listOf("client"))
+        override fun hosts(): Map<String, (HostCtx) -> TearHostApp> =
+            mapOf("client" to { ctx -> TimerContinuationApp(ctx.clock, timerPicks) })
+        override fun state(): Int = 0
+        override fun choices(w: World<Int>): List<Choice> = emptyList()
+        override fun act(w: World<Int>, action: JsonValue) {
+            w.send("client", action)
+        }
+    }
+
     /**
      * An app whose snapshot throws: observing it must fail the request, not be skipped. It notes
      * each close it is given, so the test can tell the app was closed when the open failed.
@@ -476,6 +512,36 @@ class ServeAndTransportTest {
         assertEquals("a new step draws change point 0 again", jsonStr("3"), fresh.entries["result"])
 
         close(peer, id = 6)
+        peer.endInput()
+        peer.awaitExit()
+    }
+
+    @Test
+    fun aTurnRunsItsDueTimersAsAContinuationOfTheActsSchedule() {
+        val timerPicks = ArrayList<String>()
+        val peer = Peer(listOf(TimerContinuationTest(timerPicks)))
+        described(peer)
+        open(peer, id = 2)
+        peer.send(
+            """{"v":4,"id":3,"op":"act","node":"client","nowNs":"0","action":"tick",""" +
+                """"schedules":{"runtime":{"replay":[{"at":0,"pick":1}]}}}""",
+        )
+        val acted = json(peer.next())
+        assertTrue("act failed: " + acted, acted.bool("ok"))
+        assertEquals("the act demotes \"1\"", jsonStr("2"), acted.entries["result"])
+
+        peer.send(
+            """{"v":4,"id":4,"op":"turn","node":"client","nowNs":"0","timers":true,""" +
+                """"schedules":{"runtime":{"replay":[]}}}""",
+        )
+        val turned = json(peer.next())
+        assertTrue("turn failed: " + turned, turned.bool("ok"))
+        val runtime = (turned.entries["decisions"] as JsonObject).entries["runtime"] as JsonObject
+        val decisions = (runtime.entries["decisions"] as dev.tear.host.json.JsonArray).items
+        assertEquals("the timer's pick is part of the turn's continuation", 1, decisions.size)
+        assertEquals("the timer honors the act's demotion", listOf("3"), timerPicks)
+
+        close(peer, id = 5)
         peer.endInput()
         peer.awaitExit()
     }

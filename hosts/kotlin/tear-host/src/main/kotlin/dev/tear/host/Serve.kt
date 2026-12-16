@@ -317,8 +317,8 @@ internal class GenericTrial<S>(
     override fun turn(calls: List<OpenCall>, nowNs: ULong, step: Int, schedule: Schedule?) {
         prepare(calls, nowNs, false)
         recorder.end()
-        drainTimers()
         beginSchedulers(schedule, continuation = true)
+        drainTimers()
         settleHosts()
         changedSinceObserve = true
     }
