@@ -315,7 +315,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertThrowsError(try makeJSONEncoder().encode(HeaderValue.many(["alone"])))
     }
 
-    func testReplyLabelsComeAfterCommandsAndOmitEventsCategory() throws {
+    func testReplyLabelsComeAfterStateAndOmitEventsCategory() throws {
         let line = encodeReply(
             id: 10, node: "app", outcome: .result(.null),
             commands: [.env(action: .object(["kind": .string("hold")]))],
@@ -335,8 +335,8 @@ final class ProtocolTests: XCTestCase {
         let commandsAt = try XCTUnwrap(line.range(of: #""commands""#))
         let labelsAt = try XCTUnwrap(line.range(of: #""labels""#))
         let stateAt = try XCTUnwrap(line.range(of: #""state""#))
-        XCTAssertLessThan(commandsAt.lowerBound, labelsAt.lowerBound)
-        XCTAssertLessThan(labelsAt.lowerBound, stateAt.lowerBound)
+        XCTAssertLessThan(commandsAt.lowerBound, stateAt.lowerBound)
+        XCTAssertLessThan(stateAt.lowerBound, labelsAt.lowerBound)
 
         let plain = encodeReply(id: 11, node: "app", outcome: .plain)
         XCTAssertEqual(

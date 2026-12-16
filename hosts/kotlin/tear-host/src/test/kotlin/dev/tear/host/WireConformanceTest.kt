@@ -372,7 +372,7 @@ class WireConformanceTest {
     }
 
     @Test
-    fun labelsSitAfterCommandsAndOmitTheDefaultCategory() {
+    fun labelsSitAfterStateAndOmitTheDefaultCategory() {
         val payload = ReplyPayload(
             commands = listOf(CommandWire.Send("edge", jsonObj("kind" to jsonStr("ping")), "edge#1")),
             labels = listOf(LabelWire("rewrite-interrupted"), LabelWire("phase-b", "phase")),
@@ -380,7 +380,7 @@ class WireConformanceTest {
         )
         val expected = """{"v":4,"id":7,"ok":true,"idle":true,"out":[],"nextTimerNs":null,"timers":{},"events":[],"done":[],""" +
             quietDecisions() +
-            ""","nodes":[],"commands":[{"send":{"host":"edge","action":{"kind":"ping"},"id":"edge#1"}}],"labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}],"nowNs":"9"}"""
+            ""","nodes":[],"commands":[{"send":{"host":"edge","action":{"kind":"ping"},"id":"edge#1"}}],"nowNs":"9","labels":[{"tag":"rewrite-interrupted"},{"tag":"phase-b","category":"phase"}]}"""
         assertEquals(expected, line(ReplyCodec.encode(7, payload)))
     }
 
@@ -391,7 +391,7 @@ class WireConformanceTest {
             state = jsonObj("n" to jsonInt(0)),
         )
         val expected = """{"v":4,"id":8,"ok":true,"idle":true,"out":[],"nextTimerNs":null,"timers":{},"events":[],"done":[],""" +
-            quietDecisions() + ""","nodes":[],"labels":[{"tag":"boot"}],"state":{"n":0}}"""
+            quietDecisions() + ""","nodes":[],"state":{"n":0},"labels":[{"tag":"boot"}]}"""
         assertEquals(expected, line(ReplyCodec.encode(8, labelled)))
         assertEquals(
             line(ReplyCodec.encode(9, ReplyPayload())),

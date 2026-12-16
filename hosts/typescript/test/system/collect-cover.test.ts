@@ -83,7 +83,7 @@ describe("TestInfo cover", () => {
 describe("labels on replies", () => {
   const labels: CollectLabel[] = [{ tag: "rewrite-interrupted" }, { tag: "phase-b", category: "phase" }];
 
-  test("system replies round-trip labels after commands and before nowNs and state", () => {
+  test("system replies round-trip labels after state", () => {
     const reply: SystemReply = { id: 1, ok: true, ...fields, labels };
     const encoded = encodeSystemReply(reply);
     expect(JSON.parse(encoded)["labels"]).toEqual(labels);
@@ -110,9 +110,9 @@ describe("labels on replies", () => {
       "decisions",
       "nodes",
       "commands",
-      "labels",
       "nowNs",
       "state",
+      "labels",
     ]);
     expect(decodeSystemReply(withAll)).toMatchObject({ id: 2, labels, nowNs: 7n, state: { n: 1 } });
   });
@@ -158,11 +158,11 @@ describe("labels on replies", () => {
     expect(() => encodeSystemReply({ ...base, labels: Array.from({ length: 65 }, (_, i) => ({ tag: "t" + i })) })).toThrow(/64/);
   });
 
-  test("driver replies round-trip labels only on success, placed before state", () => {
+  test("driver replies round-trip labels only on success, placed after state", () => {
     const reply: DriverReply = { id: 1, ok: true, result: { ok: true }, labels, state: { n: 1 } };
     const encoded = encodeDriverReply(reply);
     expect(decodeDriverReply(encoded)).toEqual(reply);
-    expect(Object.keys(JSON.parse(encoded))).toEqual(["v", "id", "ok", "result", "labels", "state"]);
+    expect(Object.keys(JSON.parse(encoded))).toEqual(["v", "id", "ok", "result", "state", "labels"]);
     const base: DriverReply = { id: 2, ok: true, result: { choices: [] } };
     const plain = encodeDriverReply(base);
     expect(plain).not.toContain("labels");

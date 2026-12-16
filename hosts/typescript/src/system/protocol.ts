@@ -975,9 +975,9 @@ export function encodeSystemReply(reply: SystemReply): string {
   out["decisions"] = decisions;
   out["nodes"] = reply.nodes.map((n) => ({ name: n.name }));
   if (reply.commands !== undefined && reply.commands.length > 0) out["commands"] = commandsToJson(reply.commands, "commands");
-  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   if (reply.nowNs !== undefined) out["nowNs"] = u64(reply.nowNs, "nowNs");
   if (reply.state !== undefined) out["state"] = reply.state;
+  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   return JSON.stringify(out, rejectBigint) + "\n";
 }
 
@@ -1779,8 +1779,8 @@ export function encodeDriverReply(reply: DriverReply): string {
     }
     out["error"] = errorToJson(reply.error);
   }
-  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   if (reply.state !== undefined) out["state"] = reply.state;
+  if (encodedLabels !== undefined) out["labels"] = encodedLabels;
   return JSON.stringify(out, rejectBigint) + "\n";
 }
 

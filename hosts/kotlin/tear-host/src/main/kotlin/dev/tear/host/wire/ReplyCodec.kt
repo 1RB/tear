@@ -52,11 +52,11 @@ object ReplyCodec {
         if (payload.commands.isNotEmpty()) {
             map["commands"] = JsonArray(payload.commands.map { encodeCommand(it, id) })
         }
+        payload.nowNs?.let { map["nowNs"] = JsonString(it.toString()) }
+        payload.state?.let { map["state"] = it }
         if (payload.labels.isNotEmpty()) {
             map["labels"] = encodeLabels(payload.labels)
         }
-        payload.nowNs?.let { map["nowNs"] = JsonString(it.toString()) }
-        payload.state?.let { map["state"] = it }
         return JsonWriter.write(JsonObject(map)) + "\n"
     }
 

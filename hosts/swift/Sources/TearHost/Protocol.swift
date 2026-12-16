@@ -1034,11 +1034,11 @@ func encodeReply(
     if !commands.isEmpty {
         tail += ",\"commands\":[" + commands.map(commandJSON).joined(separator: ",") + "]"
     }
-    if !labels.isEmpty {
-        tail += ",\"labels\":[" + labels.map(labelJSON).joined(separator: ",") + "]"
-    }
     if let state {
         tail += ",\"state\":" + json(state)
+    }
+    if !labels.isEmpty {
+        tail += ",\"labels\":[" + labels.map(labelJSON).joined(separator: ",") + "]"
     }
     return tail + "}\n"
 }
