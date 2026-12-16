@@ -3,7 +3,7 @@
 use crate::output::{badge, badge_with_masked, Outcome, Verdict};
 use serde_json::{json, Value};
 use tear_mbt_core::guided::{GuidedFailure, GuidedFailureKind, GuidedStep, StepFailure};
-use tear_mbt_core::test::action_label;
+use tear_mbt_core::test::{action_label, Label};
 use tear_mbt_core::{ActionSummary, CoverageOutcome, CoverageVerdict, LabelSummary};
 use tear_run::test::{BatchReport, ReplayReport};
 
@@ -126,6 +126,58 @@ fn display_label(label: &Value) -> String {
     }
 }
 
+/// One label's short name: `category/tag`, or just the tag in the default `events` category.
+fn display_label_name(tag: &str, category: Option<&str>) -> String {
+    match category.filter(|c| *c != "events") {
+        Some(category) => format!("{category}/{tag}"),
+        None => tag.to_owned(),
+    }
+}
+
+fn label_names(labels: impl Iterator<Item = (String, Option<String>)>) -> String {
+    labels
+        .map(|(tag, category)| display_label_name(&tag, category.as_deref()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One step's labels in short form, or None when the step collected none.
+fn step_labels_line(labels: &[Label]) -> Option<String> {
+    (!labels.is_empty()).then(|| {
+        format!(
+            "       labels: {}",
+            label_names(labels.iter().map(|l| (l.tag.clone(), l.category.clone())))
+        )
+    })
+}
+
+/// One replay's boot labels in short form, or None when boot collected none.
+fn boot_labels_line(labels: &[Label]) -> Option<String> {
+    (!labels.is_empty()).then(|| {
+        format!(
+            "  boot labels: {}",
+            label_names(labels.iter().map(|l| (l.tag.clone(), l.category.clone())))
+        )
+    })
+}
+
+/// A JSON label array (a step's or boot's) in short form, or None when it is absent or empty.
+pub fn json_label_names(labels: &Value) -> Option<String> {
+    let labels = labels.as_array().filter(|a| !a.is_empty())?;
+    Some(
+        labels
+            .iter()
+            .map(|label| {
+                display_label_name(
+                    label["tag"].as_str().unwrap_or("?"),
+                    label["category"].as_str(),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
 fn display_percent(v: f64) -> String {
     format!("{v:.1}")
 }
@@ -183,6 +235,9 @@ pub fn coverage_summary_lines(coverage: &Value) -> Vec<String> {
             let percent = entry["percent"].as_f64().unwrap_or(0.0);
             let min = entry["minPercent"].as_f64().unwrap_or(0.0);
             let status = entry["status"].as_str().unwrap_or("insufficient");
+            if status != "met" && min == 0.0 {
+                return format!("  coverage: FAIL {label} never hit (needs at least one)");
+            }
             let word = if status == "met" { "PASS" } else { "FAIL" };
             let cmp = if status == "met" { ">=" } else { "<" };
             format!(
@@ -431,6 +486,9 @@ pub fn failure_lines(f: &GuidedFailure, command: &str) -> Vec<String> {
         if let Some(state) = &step.state {
             lines.push(format!("       state: {state}"));
         }
+        if let Some(labels) = step_labels_line(&step.labels) {
+            lines.push(labels);
+        }
         for StepFailure {
             name,
             operator,
@@ -660,6 +718,9 @@ pub fn format_replay(
         badge_with_masked(verdict, masked),
         shown.total_steps
     )];
+    if let Some(labels) = boot_labels_line(&shown.boot_labels) {
+        lines.push(labels);
+    }
     if let Some(f) = &shown.failure {
         let command = replay_command(target, test, suffix, &f.replay_token);
         lines.extend(failure_lines(f, &command));
@@ -673,6 +734,9 @@ pub fn format_replay(
             ));
             if let Some(reply) = step_reply(step) {
                 lines.push(format!("       reply: {reply}"));
+            }
+            if let Some(labels) = step_labels_line(&step.labels) {
+                lines.push(labels);
             }
         }
     }
@@ -827,6 +891,42 @@ mod tests {
             },
         );
         assert_eq!(plain, json!({}));
+    }
+
+    #[test]
+    fn coverage_summary_for_min_zero_never_hit_says_needs_at_least_one() {
+        let coverage = json!([
+            { "label": "never", "minPercent": 0.0, "trials": 0, "percent": 0.0, "status": "insufficient" },
+            { "label": "rare", "minPercent": 99.0, "trials": 0, "percent": 0.0, "status": "insufficient" }
+        ]);
+        assert_eq!(
+            coverage_summary_lines(&coverage),
+            vec![
+                "  coverage: FAIL never never hit (needs at least one)",
+                "  coverage: FAIL rare 0.0% < 99% (insufficient)",
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_label_shorthand_shows_categories_when_not_events() {
+        let labels = vec![
+            Label::event("interrupt-after-rewrite"),
+            Label::in_category("phase", "p"),
+        ];
+        assert_eq!(
+            step_labels_line(&labels).unwrap(),
+            "       labels: interrupt-after-rewrite, phase/p"
+        );
+        assert_eq!(
+            boot_labels_line(&labels).unwrap(),
+            "  boot labels: interrupt-after-rewrite, phase/p"
+        );
+        assert!(step_labels_line(&[]).is_none());
+        assert!(boot_labels_line(&[]).is_none());
+        let json_labels = json!([{ "tag": "a" }, { "tag": "b", "category": "phase" }]);
+        assert_eq!(json_label_names(&json_labels).unwrap(), "a, phase/b");
+        assert!(json_label_names(&json!([])).is_none());
     }
 
     #[test]

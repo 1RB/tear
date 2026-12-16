@@ -2151,6 +2151,37 @@ fn rust_labels_report_labels_witnesses_boot_labels_and_replay_without_an_aggrega
             .any(|l| l["tag"] == "boot-phase" && l["category"] == "phase"),
         "{boot:?}"
     );
+    let human_replay = run_tear_human_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-labels",
+            "--replay",
+            after_token,
+        ],
+        LABEL_TESTS,
+    );
+    assert_eq!(
+        human_replay.status.code(),
+        Some(0),
+        "{}",
+        said(&human_replay)
+    );
+    let text = said(&human_replay);
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("labels:")
+            && l.contains("after-step")
+            && l.contains("phase/step-phase")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l.starts_with("  boot labels:")
+            && l.contains("boot-open")
+            && l.contains("phase/boot-phase")),
+        "{text}"
+    );
 
     // The boot witness is a zero-step token whose replay keeps the boot labels.
     let all_token = all["witness"]["replayToken"].as_str().unwrap();
@@ -2445,7 +2476,179 @@ fn a_zero_trial_run_reports_cover_without_failing_on_it() {
     assert_eq!(rep["runs"], 0, "{rep}");
     assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
     assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
+    assert_eq!(rep["labels"][0]["tag"], "never", "{rep}");
+    assert_eq!(rep["labels"][0]["trials"], 0, "{rep}");
     assert!(rep.get("coverageFailure").is_none(), "{rep}");
+
+    // A multi-seed sweep stopped before its first seed reports the same labels and cover.
+    let seeds = json(
+        &project.tear(&["test", "covered.tear.ts", "--seeds", "1..3", "--time", "0s"]),
+        2,
+    );
+    assert_eq!(seeds["status"], "unknown", "{seeds}");
+    assert_eq!(seeds["runs"], 0, "{seeds}");
+    assert_eq!(seeds["labels"], rep["labels"], "{seeds}");
+    assert_eq!(seeds["coverage"], rep["coverage"], "{seeds}");
+    assert!(seeds.get("coverageFailure").is_none(), "{seeds}");
+
+    let human = project.tear_human(&["test", "covered.tear.ts", "--time", "0s"]);
+    assert_eq!(human.status.code(), Some(2), "{}", said(&human));
+    let text = said(&human);
+    assert!(
+        text.contains("coverage: FAIL never 0.0% < 50% (insufficient)"),
+        "{text}"
+    );
+}
+
+const SYSTEM_LABELS: &str = r#"
+import { assert, choice, test, type Choice } from "@tear/mbt";
+import { js } from "@tear/host/js";
+
+interface App { count: number }
+type Action = { op: "Inc" };
+type Act = { app: Action };
+interface State { count: number }
+
+const app = js<App, Action, { count: number }>({
+  start: async () => ({ count: 0 }),
+  act: (app) => { app.count += 1; return { count: app.count }; },
+  observe: (app) => ({ count: app.count }),
+});
+
+export default test<Act, State>({
+  id: "system-labels",
+  maxSteps: 2,
+  hosts: { app },
+  state: () => ({ count: 0 }),
+  cover: { "step": 100 },
+  choices(_w) {
+    return [choice<Act>({ app: { op: "Inc" } })];
+  },
+  act(w, action) {
+    w.hosts.app.send(action.app);
+    w.state.count += 1;
+  },
+  check(w) {
+    w.collect("step");
+    w.collect("p", "phase");
+    assert((w.snapshots.app as { count: number }).count === w.state.count, "count");
+  },
+});
+"#;
+
+const SYSTEM_LABELS_FAIL: &str = r#"
+import { assert, choice, test, type Choice } from "@tear/mbt";
+import { js } from "@tear/host/js";
+
+interface App { count: number }
+type Action = { op: "Inc" };
+type Act = { app: Action };
+
+const app = js<App, Action, { count: number }>({
+  start: async () => ({ count: 0 }),
+  act: (app) => ({ count: app.count }),
+  observe: (app) => ({ count: app.count }),
+});
+
+export default test<Act, {}>({
+  id: "system-labels-fail",
+  maxSteps: 1,
+  hosts: { app },
+  state: () => ({}),
+  cover: { "never": 0 },
+  choices(_w) {
+    return [choice<Act>({ app: { op: "Inc" } })];
+  },
+  act(w, action) {
+    w.hosts.app.send(action.app);
+  },
+  check(w) {
+    w.collect("seen");
+    assert(false, "always");
+  },
+});
+"#;
+
+#[test]
+fn system_labels_cover_zero_seed_and_failed_runs_reach_the_human_replay() {
+    let project = Project::new();
+    project.install("system-labels.system.ts", SYSTEM_LABELS);
+    project.install("system-labels-fail.system.ts", SYSTEM_LABELS_FAIL);
+
+    // A zero-seed sweep reports declared cover exactly like a single zero-trial run.
+    let one = json(
+        &project.tear(&["test", "system-labels.system.ts", "--time", "0s"]),
+        2,
+    );
+    let sweep = json(
+        &project.tear(&[
+            "test",
+            "system-labels.system.ts",
+            "--seeds",
+            "1..2",
+            "--time",
+            "0s",
+        ]),
+        2,
+    );
+    assert_eq!(one["runs"], 0, "{one}");
+    assert_eq!(sweep["runs"], 0, "{sweep}");
+    assert_eq!(sweep["labels"], one["labels"], "{sweep} vs {one}");
+    assert_eq!(sweep["coverage"], one["coverage"], "{sweep} vs {one}");
+    assert_eq!(sweep["labels"][0]["tag"], "step", "{sweep}");
+    assert_eq!(sweep["labels"][0]["trials"], 0, "{sweep}");
+    assert_eq!(sweep["coverage"][0]["status"], "insufficient", "{sweep}");
+
+    // A passing replay's human output shows boot and step labels, with categories.
+    let passed = json(
+        &project.tear(&[
+            "test",
+            "system-labels.system.ts",
+            "--runs",
+            "1",
+            "--seed",
+            "1",
+        ]),
+        0,
+    );
+    let token = passed["lastToken"].as_str().expect("lastToken").to_owned();
+    let replay = project.tear_human(&["test", "system-labels.system.ts", "--replay", &token]);
+    assert_eq!(replay.status.code(), Some(0), "{}", said(&replay));
+    let text = said(&replay);
+    assert!(text.contains("boot labels: step, phase/p"), "{text}");
+    assert!(text.contains("labels: step, phase/p"), "{text}");
+
+    // Multi-seed failedRuns counts every failing trial, so passing trials and the label
+    // summary header stay right when more than one trial fails.
+    let failed = json(
+        &project.tear(&[
+            "test",
+            "system-labels-fail.system.ts",
+            "--seeds",
+            "1..2",
+            "--runs",
+            "1",
+        ]),
+        1,
+    );
+    assert_eq!(failed["runs"], 2, "{failed}");
+    assert_eq!(failed["failedRuns"], 2, "{failed}");
+    let failed_human = project.tear_human(&[
+        "test",
+        "system-labels-fail.system.ts",
+        "--seeds",
+        "1..2",
+        "--runs",
+        "1",
+    ]);
+    assert_eq!(
+        failed_human.status.code(),
+        Some(1),
+        "{}",
+        said(&failed_human)
+    );
+    let text = said(&failed_human);
+    assert!(text.contains("labels (0 passing trials):"), "{text}");
 }
 
 #[test]

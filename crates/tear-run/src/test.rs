@@ -20,10 +20,12 @@ use tear_mbt_core::system::{
     SystemRunConfig, SystemTrialReport,
 };
 use tear_mbt_core::tape::StepFrame;
+use tear_mbt_core::test::CoverRequirement;
 use tear_mbt_core::{
-    coverage_status, format_coverage_failure, merge_action_summaries, merge_label_summaries,
-    ActionSummary, BootOutcome, CoverageOutcome, CoverageStatus, CoverageVerdict, HostAdapter,
-    LabelSummary, Masks, Need, StepCommand, StepNext, StepOutcome, TestStepper,
+    coverage_status, evaluate_coverage, format_coverage_failure, merge_action_summaries,
+    merge_label_summaries, ActionSummary, BootOutcome, CoverageOutcome, CoverageStatus,
+    CoverageVerdict, HostAdapter, LabelAggregate, LabelSummary, Masks, Need, StepCommand, StepNext,
+    StepOutcome, TestStepper,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::TokenDecodeError;
@@ -53,6 +55,9 @@ pub struct BatchConfig<'a> {
     pub shrink_config: ShrinkConfig,
     /// The planted bug sent to open.
     pub bug: Option<String>,
+    /// Declared cover requirements from the test's describe; reported with zero trials when a
+    /// seed range stops before any seed starts.
+    pub cover: Vec<CoverRequirement>,
     /// Stops starting new trials once it returns true (the caller's time budget).
     pub should_stop: Option<StopCallback>,
     /// Called after each trial with the batch's counts so far.
@@ -79,6 +84,7 @@ impl Default for BatchConfig<'_> {
                 max_stalls: 200,
             },
             bug: None,
+            cover: Vec::new(),
             should_stop: None,
             progress: None,
         }
@@ -422,7 +428,14 @@ impl<L: HostLink> SingleTest<L> {
             out.boot_state.clone_from(&seed.report.boot_state);
             out.boot_snapshot.clone_from(&seed.report.boot_snapshot);
         }
-        if out.seeds.len() <= 1 {
+        if out.seeds.is_empty() {
+            // A seed range stopped before its first seed still reports the declared cover
+            // exactly as a single seed that ran no trials does.
+            let mut aggregate = LabelAggregate::new();
+            aggregate.pre_register(&cfg.cover);
+            out.labels = aggregate.summaries();
+            out.coverage = evaluate_coverage(&cfg.cover, &aggregate);
+        } else if out.seeds.len() <= 1 {
             if let Some(seed) = out.seeds.first() {
                 let report = &seed.report;
                 out.labels = report.labels.clone();
