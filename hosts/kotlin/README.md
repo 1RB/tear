@@ -38,8 +38,25 @@ bytecode. The wrapper is generated from the distribution already cached on this 
 
 ```sh
 ~/.gradle/wrapper/dists/gradle-9.8.2-bin/*/gradle-9.8.2/bin/gradle \
-  --project-dir tear/hosts/kotlin wrapper --gradle-version 9.8.2 --distribution-type bin
+  --project-dir tear/hosts/kotlin wrapper --gradle-version 9.8.2 --distribution-type bin \
+  --gradle-distribution-sha256-sum 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
 ```
+
+Passing `--gradle-distribution-sha256-sum` keeps the published checksum in `distributionSha256Sum`.
+`gradle wrapper` does not emit the custom retry keys, so restore `retries=3` and
+`retryBackOffMs=500` in `gradle-wrapper.properties` (matching the exact keys pinned there) after
+regenerating, then verify the wrapper jar:
+
+```sh
+curl -fsSL https://services.gradle.org/distributions/gradle-9.8.2-bin.zip.sha256
+# 21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607
+shasum -a 256 hosts/kotlin/gradle/wrapper/gradle-wrapper.jar
+# 3b8a25775a69158b5ad2b1d17a80a88dc7b40a352a73eb27d06c612a7ce68e98
+```
+
+`gradle-wrapper.properties` pins `distributionSha256Sum` and `retries=3` (with `retryBackOffMs=500`)
+so a flaky download is retried with backoff. `examples/ledger/hosts/kotlin` carries the same
+wrapper files.
 
 ## Android module gating
 
