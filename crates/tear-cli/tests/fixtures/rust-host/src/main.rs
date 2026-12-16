@@ -114,7 +114,7 @@ fn infos() -> Value {
         ));
         tests.push(info_cover(
             "rust-label-cover-cap",
-            "a counter whose undecided cover requirement reaches the cap and fails",
+            "a counter whose never-hit cover requirement fails its declared run count",
             4,
             None,
             "counter",
@@ -125,12 +125,12 @@ fn infos() -> Value {
         ));
         tests.push(info_cover(
             "rust-label-cover-slow",
-            "a counter whose first trial outlasts a small --time budget",
+            "a counter whose first trial outlasts a small --time budget and fails cover",
             4,
             None,
             "counter",
             Some(vec![CoverRequirement {
-                label: "all".to_owned(),
+                label: "never".to_owned(),
                 min_percent: 10.0,
             }]),
         ));

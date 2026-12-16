@@ -2111,7 +2111,7 @@ fn rust_labels_report_labels_witnesses_boot_labels_and_replay_without_an_aggrega
 }
 
 #[test]
-fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
+fn rust_label_cover_meets_fails_without_extension_and_evaluates_a_time_budget() {
     let root = repo_root();
     let manifest = rust_host_manifest();
     let manifest = manifest.to_str().unwrap();
@@ -2134,6 +2134,7 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
         0,
     );
     assert_eq!(met["status"], "pass", "{met}");
+    assert_eq!(met["runs"], 3, "{met}");
     assert!(met.get("coverageFailure").is_none(), "{met}");
     let coverage = met["coverage"].as_array().expect("coverage");
     assert_eq!(coverage.len(), 1, "{met}");
@@ -2246,7 +2247,7 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
     assert!(shrink.get("coverage").is_none(), "{shrink}");
     assert!(shrink.get("coverageFailure").is_none(), "{shrink}");
 
-    // An undecided requirement that reaches the run cap fails as insufficient coverage.
+    // Cover never extends the declared run count: one run is all that executes.
     let capped = run_tear_env(
         &root,
         &[
@@ -2262,17 +2263,16 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
         LABEL_TESTS,
     );
     let rep = json(&capped, 1);
-    assert_eq!(rep["runs"], 100, "{rep}");
-    assert_eq!(rep["coverage"][0]["status"], "undecided", "{rep}");
+    assert_eq!(rep["runs"], 1, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
     assert_eq!(
         rep["coverageFailure"]["verdict"], "insufficientCoverage",
         "{rep}"
     );
-    assert!(
-        rep["coverageFailure"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("never hit"),
+    assert_eq!(
+        rep["coverageFailure"]["message"],
+        "coverage not met after 1 passing trials: never in 0.0% of trials, needs 5% (never hit)",
         "{rep}"
     );
 
@@ -2311,26 +2311,41 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
         ],
         LABEL_TESTS,
     );
-    let rep = json(&slow, 2);
-    assert_eq!(rep["status"], "unknown", "{rep}");
+    let rep = json(&slow, 1);
+    assert_eq!(rep["status"], "fail", "{rep}");
     assert_eq!(rep["timeBudgetReached"], true, "{rep}");
     assert_eq!(rep["runs"], 1, "{rep}");
-    assert_eq!(rep["coverage"][0]["status"], "undecided", "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
     let cf = &rep["coverageFailure"];
-    assert_eq!(cf["verdict"], "inconclusiveCoverage", "{rep}");
-    assert!(
-        cf["message"]
-            .as_str()
-            .unwrap()
-            .starts_with("coverage not met after 1 passing trials:"),
+    assert_eq!(cf["verdict"], "insufficientCoverage", "{rep}");
+    assert_eq!(
+        cf["message"],
+        "coverage not met after 1 passing trials: never in 0.0% of trials, needs 10% (never hit)",
         "{rep}"
     );
-    assert!(
-        cf["replayToken"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("tpbt1_")),
-        "{rep}"
+    assert!(cf.get("replayToken").is_none(), "{rep}");
+}
+
+#[test]
+fn a_zero_trial_run_reports_cover_without_failing_on_it() {
+    let project = Project::new();
+    let covered = fixtures::COUNTER
+        .replace("  check(w) {", "  check(w) {\n    w.collect(\"never\");")
+        .replace(
+            "  hosts: { counter: counterHost },",
+            "  hosts: { counter: counterHost },\n  cover: { never: 50 },",
+        );
+    assert_ne!(covered, fixtures::COUNTER);
+    project.install("covered.tear.ts", &covered);
+    let rep = json(
+        &project.tear(&["test", "covered.tear.ts", "--time", "0s"]),
+        2,
     );
+    assert_eq!(rep["status"], "unknown", "{rep}");
+    assert_eq!(rep["runs"], 0, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "insufficient", "{rep}");
+    assert_eq!(rep["coverage"][0]["trials"], 0, "{rep}");
+    assert!(rep.get("coverageFailure").is_none(), "{rep}");
 }
 
 #[test]

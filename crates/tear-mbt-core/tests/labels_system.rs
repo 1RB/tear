@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use tear_mbt_core::labels::CoverageVerdict;
+use tear_mbt_core::labels::{CoverageStatus, CoverageVerdict};
 use tear_mbt_core::system::{
     drive_system, explore_system, replay_system, HostReply, Links, SystemAdapter, SystemAnswer,
     SystemBatch, SystemConfig, SystemNeed, SystemReply, SystemRunConfig, TurnItem,
@@ -200,7 +200,7 @@ fn system_witness_skips_unclean_pending_point_and_replays() {
 }
 
 #[test]
-fn system_cover_extends_to_the_cap_and_fails() {
+fn system_cover_never_hit_fails_without_extension() {
     let sys = system();
     let mut rc = rc();
     rc.runs = 1;
@@ -232,12 +232,18 @@ fn system_cover_extends_to_the_cap_and_fails() {
     let run = explore_system(&sys, &rc);
     let mut host = Empty;
     let report = drive_system(run, &mut host);
-    assert_eq!(report.runs_executed, 100);
+    assert_eq!(report.runs_executed, 1);
     assert_eq!(report.coverage_verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(report.coverage[0].status, CoverageStatus::Insufficient);
+    assert_eq!(report.coverage[0].trials, 0);
     assert!(report
         .labels
         .iter()
         .any(|l| l.tag == "missing" && l.trials == 0));
+    assert!(report
+        .coverage_message
+        .as_deref()
+        .is_some_and(|m| m.contains("(never hit)")));
 }
 
 #[test]
@@ -271,7 +277,7 @@ fn system_commit_is_deterministic_across_repeated_runs() {
 }
 
 #[test]
-fn system_batch_next_run_extends_after_commit() {
+fn system_batch_does_not_extend_cover_runs() {
     let sys = system();
     let mut rc = rc();
     rc.runs = 1;
@@ -281,7 +287,6 @@ fn system_batch_next_run_extends_after_commit() {
     }];
     let mut batch = SystemBatch::new(&rc);
     assert_eq!(batch.runs(), 1);
-    // The extension is visible through runs() and next_run() after the target commits.
     struct Empty;
     impl SystemAdapter for Empty {
         fn answer(&mut self, need: SystemNeed) -> SystemReply {
@@ -307,6 +312,6 @@ fn system_batch_next_run_extends_after_commit() {
         &mut Empty,
     );
     batch.commit(trial);
-    assert_eq!(batch.runs(), 100);
-    assert_eq!(batch.next_run(), Some(1));
+    assert_eq!(batch.runs(), 1);
+    assert_eq!(batch.next_run(), None);
 }

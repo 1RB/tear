@@ -219,9 +219,9 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
     let max_steps = max_steps(cfg, &info);
     let concurrency = concurrency(cfg, &info);
     let initial_runs = cfg.runs.max(1);
-    let mut runs_target = initial_runs;
+    let runs_target = initial_runs;
     let requirements = cover_of(&info);
-    let mut tracker = CoverageTracker::new(requirements.clone(), initial_runs);
+    let tracker = CoverageTracker::new(requirements.clone());
     let mut aggregate = LabelAggregate::new();
     aggregate.pre_register(&requirements);
     let mut report = empty_report(test_id.clone());
@@ -233,18 +233,13 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
     let mut failure_boot: (Option<Value>, Option<Value>, Vec<Label>) = (None, None, Vec::new());
     let mut last_token: Option<String> = None;
     let mut stop = false;
-    let mut stopped_for_coverage = false;
 
     for run_idx in 0.. {
         if stop || run_idx >= runs_target {
-            if stop {
-                stopped_for_coverage = true;
-            }
             break;
         }
         if cfg.should_stop.as_ref().is_some_and(StopCallback::reached) {
             report.stopped_early = true;
-            stopped_for_coverage = true;
             break;
         }
         let trial_seed = if cfg.literal_seed && initial_runs == 1 && run_idx == 0 {
@@ -290,26 +285,16 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
                 &outcome.effective_tape.steps,
                 &outcome.check_points,
             );
-            let mut extended = false;
-            if report.runs_executed >= runs_target {
-                if let Some(target) = tracker.extend(report.runs_executed, &aggregate) {
-                    runs_target = target;
-                    extended = true;
-                }
-            }
             last_steps = outcome.steps;
             runs_since_new += 1;
             report_progress(cfg, report.runs_executed, runs_target, report.failed_runs);
             if stop {
-                stopped_for_coverage = true;
                 break;
             }
-            if !extended
-                && cfg.quiet_runs > 0
+            if cfg.quiet_runs > 0
                 && runs_since_new >= cfg.quiet_runs
                 && report.runs_executed < runs_target
             {
-                stopped_for_coverage = true;
                 break;
             }
             continue;
@@ -337,7 +322,6 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
                 && runs_since_new >= cfg.quiet_runs
                 && report.runs_executed < runs_target
             {
-                stopped_for_coverage = true;
                 break;
             }
             continue;
@@ -362,7 +346,6 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
             }
             report_progress(cfg, report.runs_executed, runs_target, report.failed_runs);
             if !cfg.keep_going {
-                stopped_for_coverage = true;
                 break;
             }
             continue;
@@ -423,14 +406,11 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
         }
         report_progress(cfg, report.runs_executed, runs_target, report.failed_runs);
         if stop || !cfg.keep_going {
-            stopped_for_coverage = true;
             break;
         }
     }
 
-    let reached_target = report.runs_executed >= tracker.target();
-    let stopped_early_for_coverage = report.stopped_early || stopped_for_coverage;
-    let coverage = tracker.finalize(&aggregate, stopped_early_for_coverage, reached_target);
+    let coverage = tracker.finalize(&aggregate);
     report.labels = aggregate.summaries();
     report.labels_dropped = aggregate.labels_dropped();
     report.labels_dropped_at_least = aggregate.labels_dropped_at_least();

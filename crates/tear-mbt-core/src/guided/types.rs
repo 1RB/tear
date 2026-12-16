@@ -524,7 +524,7 @@ pub struct GuidedReport {
     /// The coverage verdict, when evaluated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_verdict: Option<CoverageVerdict>,
-    /// The coverage failure message, when the verdict is fail or inconclusive.
+    /// The coverage failure message, when the verdict is fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.

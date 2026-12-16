@@ -26,9 +26,9 @@ pub use guided::{
     StepCommand, StepFailure, StepNext, StepOutcome, TestStepper,
 };
 pub use labels::{
-    cover_of, evaluate_coverage, format_coverage_failure, merge_label_summaries, CheckPoint,
-    CoverageOutcome, CoverageReport, CoverageTracker, CoverageVerdict, LabelAggregate, LabelKey,
-    LabelSummary, LabelWitness, MAX_DROPPED_KEYS, MAX_LABEL_KEYS_PER_RUN,
+    cover_of, coverage_status, evaluate_coverage, format_coverage_failure, merge_label_summaries,
+    CheckPoint, CoverageOutcome, CoverageReport, CoverageStatus, CoverageTracker, CoverageVerdict,
+    LabelAggregate, LabelKey, LabelSummary, LabelWitness, MAX_DROPPED_KEYS, MAX_LABEL_KEYS_PER_RUN,
 };
 pub use run::{
     drive, Acted, Checked, ChoicesReply, HostAdapter, HostCaps, HostError, Idle, Need, Next,

@@ -7,14 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tear_mbt_core::guided::{replay_guided, run_guided, GuidedConfig};
 use tear_mbt_core::labels::{
-    evaluate_coverage, CheckPoint, CoverageTracker, CoverageVerdict, LabelAggregate,
-    MAX_DROPPED_KEYS,
+    coverage_status, evaluate_coverage, CheckPoint, CoverageStatus, CoverageTracker,
+    CoverageVerdict, LabelAggregate, MAX_DROPPED_KEYS,
 };
 use tear_mbt_core::run::HostError;
 use tear_mbt_core::tape::{decode_token, StatefulHeader, StepFrame, Tape};
 use tear_mbt_core::test::CoverRequirement;
 use tear_mbt_core::test::{ChoiceWire, TestInfo};
-use tear_pbt_core::runner::coverage::{coverage_status, CoverageStatus};
 use tear_protocol::{Label, OpenCall};
 
 fn raw(value: &Value) -> Box<serde_json::value::RawValue> {
@@ -237,8 +236,8 @@ fn coverage_met_insufficient_and_message_witness() {
         1,
         &[point(Some(0), 1, true, vec![Label::event("hit")])],
     );
-    let tracker = CoverageTracker::new(hit, 1);
-    let report = tracker.finalize(&agg, false, true);
+    let tracker = CoverageTracker::new(hit);
+    let report = tracker.finalize(&agg);
     assert_eq!(report.verdict, Some(CoverageVerdict::Pass));
     assert!(report.message.is_none());
 
@@ -256,50 +255,84 @@ fn coverage_met_insufficient_and_message_witness() {
         };
         commit(&mut miss, 1, run, 1, &checks);
     }
-    let tracker = CoverageTracker::new(req, 100);
-    let report = tracker.finalize(&miss, false, true);
+    let tracker = CoverageTracker::new(req);
+    let report = tracker.finalize(&miss);
     assert_eq!(report.verdict, Some(CoverageVerdict::Fail));
     let message = report.message.unwrap();
-    assert!(message.starts_with("coverage not met after 100 passing trials: hit in 1.0% of trials, needs 50% (insufficient)"), "{message}");
+    assert_eq!(
+        message,
+        "coverage not met after 100 passing trials: hit in 1.0% of trials, needs 50%"
+    );
     assert!(report.replay_token.is_some());
     assert_eq!(report.results[0].status, coverage_status(100, 1, 50.0));
 }
 
 #[test]
-fn coverage_extension_and_stop_verdicts() {
+fn coverage_is_a_plain_observed_threshold() {
+    // 2 of 4 passing trials hit the label: 50% meets 50% exactly and fails just above.
+    let mut agg = LabelAggregate::new();
+    let req = vec![
+        CoverRequirement {
+            label: "half".to_owned(),
+            min_percent: 50.0,
+        },
+        CoverRequirement {
+            label: "never".to_owned(),
+            min_percent: 100.0,
+        },
+    ];
+    agg.pre_register(&req);
+    for run in 0..4 {
+        let checks = if run < 2 {
+            vec![point(Some(0), 1, true, vec![Label::event("half")])]
+        } else {
+            Vec::new()
+        };
+        commit(&mut agg, 1, run, 1, &checks);
+    }
+    let results = evaluate_coverage(&req, &agg);
+    assert_eq!(results[0].trials, 2);
+    assert_eq!(results[0].percent, 50.0);
+    assert_eq!(results[0].status, CoverageStatus::Met);
+    assert_eq!(results[1].trials, 0);
+    assert_eq!(results[1].status, CoverageStatus::Insufficient);
+
+    let report = CoverageTracker::new(req).finalize(&agg);
+    assert_eq!(report.verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(
+        report.message.as_deref(),
+        Some("coverage not met after 4 passing trials: never in 0.0% of trials, needs 100% (never hit)")
+    );
+
+    // A threshold just above the observed share fails.
+    let just_below = vec![CoverRequirement {
+        label: "half".to_owned(),
+        min_percent: 50.1,
+    }];
+    let results = evaluate_coverage(&just_below, &agg);
+    assert_eq!(results[0].status, CoverageStatus::Insufficient);
+    let report = CoverageTracker::new(just_below).finalize(&agg);
+    assert_eq!(report.verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(
+        report.message.as_deref(),
+        Some("coverage not met after 4 passing trials: half in 50.0% of trials, needs 50.1%")
+    );
+
+    // Zero passing trials report coverage without a failing verdict.
+    let mut empty = LabelAggregate::new();
     let req = vec![CoverRequirement {
-        label: "missing".to_owned(),
+        label: "never".to_owned(),
         min_percent: 0.0,
     }];
-    let mut agg = LabelAggregate::new();
-    agg.pre_register(&req);
-    for run in 0..2 {
-        commit(&mut agg, 1, run, 0, &[]);
-    }
-    let mut tracker = CoverageTracker::new(req.clone(), 2);
-    assert_eq!(tracker.cap(), 200);
-    assert_eq!(tracker.extend(2, &agg), Some(102));
-    assert_eq!(tracker.target(), 102);
-    assert_eq!(tracker.extend(102, &agg), Some(200));
-    assert_eq!(tracker.extend(200, &agg), None);
-
-    // At the cap with an undecided requirement, the verdict fails.
-    let mut capped = LabelAggregate::new();
-    capped.pre_register(&req);
-    for run in 0..100 {
-        commit(&mut capped, 1, run, 0, &[]);
-    }
-    let mut cap_tracker = CoverageTracker::new(req.clone(), 1);
-    assert_eq!(cap_tracker.extend(100, &capped), Some(100));
-    let report = cap_tracker.finalize(&capped, false, true);
-    assert_eq!(report.verdict, Some(CoverageVerdict::Fail));
-
-    // Stopped early with an undecided requirement, the verdict is inconclusive.
-    let report = cap_tracker.finalize(&capped, true, false);
-    assert_eq!(report.verdict, Some(CoverageVerdict::Inconclusive));
-
-    let results = evaluate_coverage(&req, &agg);
-    assert_eq!(results[0].status, CoverageStatus::Undecided);
+    empty.pre_register(&req);
+    let results = evaluate_coverage(&req, &empty);
+    assert_eq!(results[0].trials, 0);
+    assert_eq!(results[0].percent, 0.0);
+    assert_eq!(results[0].status, CoverageStatus::Insufficient);
+    let report = CoverageTracker::new(req).finalize(&empty);
+    assert_eq!(report.verdict, None);
+    assert!(report.message.is_none());
+    assert_eq!(report.results[0].status, CoverageStatus::Insufficient);
 }
 
 struct Labeled {
@@ -518,7 +551,7 @@ fn collect_does_not_change_tokens_or_steps() {
 }
 
 #[test]
-fn guided_cover_met_fails_and_stops_inconclusive() {
+fn guided_cover_met_fails_and_stopped_run_evaluates_threshold() {
     let met = run_labeled(
         Labeled {
             max_steps: 1,
@@ -532,6 +565,10 @@ fn guided_cover_met_fails_and_stops_inconclusive() {
         },
         3,
         1,
+    );
+    assert_eq!(
+        met.runs_executed, 3,
+        "cover never extends the declared runs"
     );
     assert_eq!(met.coverage_verdict, Some(CoverageVerdict::Pass));
     assert!(met.coverage.iter().all(|c| c.status == CoverageStatus::Met));
@@ -548,11 +585,15 @@ fn guided_cover_met_fails_and_stops_inconclusive() {
         1,
         1,
     );
+    assert_eq!(fail.runs_executed, 1);
     assert_eq!(fail.coverage_verdict, Some(CoverageVerdict::Fail));
     let message = fail.coverage_message.unwrap();
-    assert!(message.starts_with("coverage not met after 1 passing trials: never in 0.0% of trials, needs 100% (never hit)"), "{message}");
+    assert_eq!(
+        message,
+        "coverage not met after 1 passing trials: never in 0.0% of trials, needs 100% (never hit)"
+    );
 
-    let cap = run_labeled(
+    let never = run_labeled(
         Labeled {
             max_steps: 1,
             cover: Some(vec![CoverRequirement {
@@ -564,10 +605,11 @@ fn guided_cover_met_fails_and_stops_inconclusive() {
         1,
         1,
     );
-    assert_eq!(cap.runs_executed, 100);
-    assert_eq!(cap.coverage_verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(never.runs_executed, 1, "no automatic extension");
+    assert_eq!(never.coverage_verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(never.coverage[0].status, CoverageStatus::Insufficient);
 
-    // Stop callback after one trial of five: undecided is inconclusive.
+    // Stop callback after one trial of five: cover evaluates the one trial it ran.
     let calls = Arc::new(AtomicUsize::new(0usize));
     let stop_calls = Arc::clone(&calls);
     let cfg = GuidedConfig::new()
@@ -590,10 +632,31 @@ fn guided_cover_met_fails_and_stops_inconclusive() {
     let stopped = run_guided(&mut host, &cfg);
     assert!(stopped.stopped_early);
     assert_eq!(stopped.runs_executed, 1);
-    assert_eq!(
-        stopped.coverage_verdict,
-        Some(CoverageVerdict::Inconclusive)
-    );
+    assert_eq!(stopped.coverage_verdict, Some(CoverageVerdict::Fail));
+    assert_eq!(stopped.coverage[0].status, CoverageStatus::Insufficient);
+}
+
+#[test]
+fn guided_zero_passing_trials_reports_cover_without_verdict() {
+    let app = Labeled {
+        max_steps: 1,
+        collect: true,
+        fail_at: Some(1),
+        cover: Some(vec![CoverRequirement {
+            label: "never".to_owned(),
+            min_percent: 0.0,
+        }]),
+        ..Default::default()
+    };
+    let report = run_labeled(app, 1, 1);
+    assert!(report.failure.is_some());
+    assert_eq!(report.runs_executed, 1);
+    assert_eq!(report.coverage.len(), 1);
+    assert_eq!(report.coverage[0].trials, 0);
+    assert_eq!(report.coverage[0].status, CoverageStatus::Insufficient);
+    assert_eq!(report.coverage_verdict, None);
+    assert!(report.coverage_message.is_none());
+    assert!(report.coverage_replay_token.is_none());
 }
 
 #[test]

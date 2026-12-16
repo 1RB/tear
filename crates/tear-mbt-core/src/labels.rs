@@ -4,9 +4,6 @@ use crate::tape::{encode_token, StatefulHeader, StatefulTape, StepFrame, Tape};
 use serde::ser::Serializer;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use tear_pbt_core::runner::coverage::{
-    coverage_status, CoverageStatus, COVERAGE_BATCH, COVERAGE_CAP_FACTOR,
-};
 use tear_protocol::{CoverRequirement, Label};
 
 /// The most distinct (category, tag) keys one test run tracks.
@@ -79,6 +76,39 @@ pub struct LabelSummary {
     pub witness: Option<LabelWitness>,
 }
 
+/// Whether one declared cover requirement is met by the run's passing trials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoverageStatus {
+    Met,
+    Insufficient,
+}
+
+impl CoverageStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Met => "met",
+            Self::Insufficient => "insufficient",
+        }
+    }
+}
+
+/// Decides one cover requirement from the observed passing-trial percentage. A requirement
+/// with `min_percent == 0` needs at least one passing trial to hit the label.
+pub fn coverage_status(passing_trials: usize, trials: usize, min_percent: f64) -> CoverageStatus {
+    if passing_trials == 0 || trials == 0 {
+        return CoverageStatus::Insufficient;
+    }
+    if min_percent <= 0.0 {
+        return CoverageStatus::Met;
+    }
+    let percent = trials as f64 / passing_trials as f64 * 100.0;
+    if percent >= min_percent {
+        CoverageStatus::Met
+    } else {
+        CoverageStatus::Insufficient
+    }
+}
+
 /// One declared cover requirement's result over passing trials.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CoverageOutcome {
@@ -108,7 +138,6 @@ impl Serialize for CoverageOutcome {
 pub enum CoverageVerdict {
     Pass,
     Fail,
-    Inconclusive,
 }
 
 /// The coverage evaluation attached to a report.
@@ -431,11 +460,7 @@ pub fn evaluate_coverage(
             } else {
                 trials as f64 / passing as f64 * 100.0
             };
-            let status = if passing == 0 {
-                CoverageStatus::Undecided
-            } else {
-                coverage_status(passing, trials, requirement.min_percent)
-            };
+            let status = coverage_status(passing, trials, requirement.min_percent);
             CoverageOutcome {
                 label: requirement.label.clone(),
                 min_percent: requirement.min_percent,
@@ -447,26 +472,22 @@ pub fn evaluate_coverage(
         .collect()
 }
 
-/// One line naming every unmet requirement, after PBT's `format_coverage_failure`.
+/// One line naming every unmet requirement.
 pub fn format_coverage_failure(results: &[CoverageOutcome], passing_trials: usize) -> String {
     let unmet: Vec<String> = results
         .iter()
         .filter(|r| r.status != CoverageStatus::Met)
         .map(|r| {
-            let why = if r.trials == 0 {
-                "never hit"
-            } else {
-                r.status.as_str()
-            };
             let need = if r.min_percent == 0.0 {
                 "at least one".to_owned()
             } else {
                 format!("{}%", r.min_percent)
             };
-            format!(
-                "{} in {:.1}% of trials, needs {need} ({why})",
-                r.label, r.percent
-            )
+            let mut line = format!("{} in {:.1}% of trials, needs {need}", r.label, r.percent);
+            if r.trials == 0 {
+                line.push_str(" (never hit)");
+            }
+            line
         })
         .collect();
     format!(
@@ -475,22 +496,15 @@ pub fn format_coverage_failure(results: &[CoverageOutcome], passing_trials: usiz
     )
 }
 
-/// A run's cover target, sequential extension and final verdict.
+/// A run's cover requirements and final verdict.
 #[derive(Clone, Debug)]
 pub struct CoverageTracker {
     requirements: Vec<CoverRequirement>,
-    target: usize,
-    cap: usize,
 }
 
 impl CoverageTracker {
-    pub fn new(requirements: Vec<CoverRequirement>, runs: usize) -> Self {
-        let initial = runs.max(1);
-        Self {
-            requirements,
-            target: initial,
-            cap: initial.saturating_mul(COVERAGE_CAP_FACTOR),
-        }
+    pub fn new(requirements: Vec<CoverRequirement>) -> Self {
+        Self { requirements }
     }
 
     pub fn enabled(&self) -> bool {
@@ -501,48 +515,9 @@ impl CoverageTracker {
         &self.requirements
     }
 
-    pub fn target(&self) -> usize {
-        self.target
-    }
-
-    pub fn cap(&self) -> usize {
-        self.cap
-    }
-
-    /// Called when the batch reaches its target: extends by one coverage batch when no
-    /// requirement is insufficient and some is undecided, up to the cap. Returns the new target.
-    pub fn extend(&mut self, executed: usize, aggregate: &LabelAggregate) -> Option<usize> {
-        if !self.enabled() || executed < self.target {
-            return None;
-        }
-        let results = evaluate_coverage(&self.requirements, aggregate);
-        if results
-            .iter()
-            .any(|r| r.status == CoverageStatus::Insufficient)
-        {
-            return None;
-        }
-        let undecided = results
-            .iter()
-            .any(|r| r.status == CoverageStatus::Undecided);
-        if undecided && self.target < self.cap {
-            let next = executed.saturating_add(COVERAGE_BATCH).min(self.cap);
-            if next > self.target {
-                self.target = next;
-                return Some(next);
-            }
-        }
-        None
-    }
-
-    /// The final coverage report on the run's counts. `stopped_early` is a stop before the
-    /// batch could finish (time budget, stop callback, failure without keep-going, stop_batch).
-    pub fn finalize(
-        &self,
-        aggregate: &LabelAggregate,
-        stopped_early: bool,
-        reached_target: bool,
-    ) -> CoverageReport {
+    /// The final coverage report on the run's counts. A run with no passing trials reports its
+    /// coverage without a verdict, so it stays an inconclusive run rather than a cover failure.
+    pub fn finalize(&self, aggregate: &LabelAggregate) -> CoverageReport {
         if !self.enabled() {
             return CoverageReport::default();
         }
@@ -556,30 +531,14 @@ impl CoverageTracker {
                 replay_token: None,
             };
         }
-        let any_insufficient = results
-            .iter()
-            .any(|r| r.status == CoverageStatus::Insufficient);
-        let any_undecided = results
-            .iter()
-            .any(|r| r.status == CoverageStatus::Undecided);
         let all_met = results.iter().all(|r| r.status == CoverageStatus::Met);
         let verdict = if all_met {
             Some(CoverageVerdict::Pass)
-        } else if any_insufficient {
-            Some(CoverageVerdict::Fail)
-        } else if any_undecided {
-            if stopped_early || !reached_target {
-                Some(CoverageVerdict::Inconclusive)
-            } else if self.target >= self.cap {
-                Some(CoverageVerdict::Fail)
-            } else {
-                Some(CoverageVerdict::Inconclusive)
-            }
         } else {
-            Some(CoverageVerdict::Pass)
+            Some(CoverageVerdict::Fail)
         };
         let (message, replay_token) = match verdict {
-            Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => {
+            Some(CoverageVerdict::Fail) => {
                 let message = format_coverage_failure(&results, passing);
                 let first_unmet = results.iter().find(|r| r.status != CoverageStatus::Met);
                 let replay_token = first_unmet.and_then(|r| {
