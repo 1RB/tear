@@ -165,6 +165,8 @@ export class DoStore {
     mkdirSync(dirname(path), { recursive: true });
     this.db = openDatabase(path, { create: true });
     configureJournal(this.db, fsync);
+    // workerd's SQLite enables foreign keys by default (SQLITE_DEFAULT_FOREIGN_KEYS=1), for DO SQL too.
+    this.db.run("pragma foreign_keys = on");
     // One transaction for the platform's tables: one write, not four.
     this.db.transaction(() => {
       this.db.run(`create table if not exists ${KV_TABLE} (key text primary key, value text not null)`);

@@ -31,6 +31,18 @@ describe("storage files", () => {
     store.close();
   });
 
+  test("foreign keys are enforced, as workerd's SQLite enables them by default", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "tear-cf-")), "fk.sqlite");
+    const store = new DoStore(path);
+    expect(store.db.query<{ foreign_keys: number }, []>("pragma foreign_keys").get()!.foreign_keys).toBe(1);
+    store.exec("create table users (id integer primary key)", []);
+    store.exec("create table posts (id integer primary key, user_id integer references users(id))", []);
+    expect(() => store.exec("insert into posts (id, user_id) values (1, 99)", [])).toThrow(
+      "FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)",
+    );
+    store.close();
+  });
+
   test("list({ prefix }) with a non-BMP prefix (an emoji) finds its keys, live and read-only", () => {
     const path = join(mkdtempSync(join(tmpdir(), "tear-cf-")), "emoji.sqlite");
     const store = new DoStore(path);
