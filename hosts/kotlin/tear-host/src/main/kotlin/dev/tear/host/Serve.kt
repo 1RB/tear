@@ -578,8 +578,7 @@ internal class GenericTrial<S>(
         for ((name, _) in entries) {
             val app = apps[name] ?: continue
             val scheduler = app.scheduler() ?: continue
-            val log = scheduler.log()
-            total += log.decisions.size.toLong() + log.forced.toLong()
+            total += scheduler.progress()
         }
         return total
     }
