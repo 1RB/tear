@@ -17,14 +17,10 @@ pub fn coverage_json(coverage: &[CoverageOutcome]) -> Value {
     serde_json::to_value(coverage).unwrap_or(Value::Null)
 }
 
-/// The dropped label count: a number, or a lower bound written with `≥` when the hashed set
-/// filled.
-pub fn labels_dropped_json(n: usize, at_least: bool) -> Value {
-    if at_least {
-        json!(format!("≥{n}"))
-    } else {
-        json!(n)
-    }
+/// The dropped label count, always a number. When the hashed set filled the count is a lower
+/// bound; callers add `labelsDroppedAtLeast: true` alongside it.
+pub fn labels_dropped_json(n: usize, _at_least: bool) -> Value {
+    json!(n)
 }
 
 /// The verdict word of a cover failure, as the JSON reports it.
@@ -79,6 +75,9 @@ pub fn insert_label_report_fields(out: &mut Value, report: &LabelReport<'_>) {
     out["labels"] = labels_json(report.labels);
     if report.dropped > 0 {
         out["labelsDropped"] = labels_dropped_json(report.dropped, report.dropped_at_least);
+        if report.dropped_at_least {
+            out["labelsDroppedAtLeast"] = json!(true);
+        }
     }
     if !report.coverage.is_empty() {
         out["coverage"] = coverage_json(report.coverage);
@@ -759,7 +758,7 @@ mod tests {
     fn dropped_labels_report_an_exact_count_or_a_lower_bound() {
         assert_eq!(labels_dropped_json(0, false), json!(0));
         assert_eq!(labels_dropped_json(44, false), json!(44));
-        assert_eq!(labels_dropped_json(4096, true), json!("≥4096"));
+        assert_eq!(labels_dropped_json(4096, true), json!(4096));
         let mut out = json!({});
         insert_label_report_fields(
             &mut out,
@@ -775,7 +774,23 @@ mod tests {
         );
         assert_eq!(out["labels"], json!([]));
         assert_eq!(out["labelsDropped"], 44);
+        assert!(out.get("labelsDroppedAtLeast").is_none());
         assert!(out.get("coverage").is_none());
+        let mut lower = json!({});
+        insert_label_report_fields(
+            &mut lower,
+            &LabelReport {
+                labels: &[],
+                dropped: 4096,
+                dropped_at_least: true,
+                coverage: &[],
+                verdict: None,
+                message: None,
+                token: None,
+            },
+        );
+        assert_eq!(lower["labelsDropped"], 4096);
+        assert_eq!(lower["labelsDroppedAtLeast"], true);
         let mut plain = json!({});
         insert_label_report_fields(
             &mut plain,

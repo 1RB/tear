@@ -1904,10 +1904,14 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
             ));
         }
         if let Some(dropped) = r.get("labelsDropped").filter(|v| !v.is_null()) {
-            match dropped {
-                Value::String(s) => lines.push(format!("  labels dropped: {s}")),
-                other => lines.push(format!("  labels dropped: {other}")),
-            }
+            let at_least = r["labelsDroppedAtLeast"] == json!(true);
+            lines.push(format!(
+                "  labels dropped: {}{}",
+                if at_least { "≥" } else { "" },
+                dropped
+                    .as_u64()
+                    .map_or_else(|| dropped.to_string(), |n| n.to_string())
+            ));
         }
     }
     let f = &r["failure"];
