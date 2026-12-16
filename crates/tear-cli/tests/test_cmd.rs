@@ -2101,14 +2101,84 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
     assert_eq!(fail_human.status.code(), Some(1), "{}", said(&fail_human));
     let text = said(&fail_human);
     assert!(
-        text.lines()
-            .next()
-            .is_some_and(|l| l.contains("FAIL") && l.contains("coverage not met after 2 passing trials:")),
+        text.lines().next().is_some_and(
+            |l| l.contains("FAIL") && l.contains("coverage not met after 2 passing trials:")
+        ),
         "{text}"
     );
     assert!(
         text.contains("coverage: FAIL never 0.0% < 99% (insufficient)"),
         "{text}"
+    );
+
+    // Cover is never evaluated on --replay or --shrink, even with a failing requirement.
+    let token = rep["lastReplayToken"].as_str().unwrap();
+    let replay = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-cover-fail",
+                "--replay",
+                token,
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    assert_eq!(replay["status"], "pass", "{replay}");
+    assert!(replay.get("coverage").is_none(), "{replay}");
+    assert!(replay.get("coverageFailure").is_none(), "{replay}");
+    assert!(replay.get("labels").is_none(), "{replay}");
+    let shrink = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-label-cover-fail",
+                "--shrink",
+                token,
+            ],
+            LABEL_TESTS,
+        ),
+        2,
+    );
+    assert_eq!(shrink["status"], "passed", "{shrink}");
+    assert!(shrink.get("coverage").is_none(), "{shrink}");
+    assert!(shrink.get("coverageFailure").is_none(), "{shrink}");
+
+    // An undecided requirement that reaches the run cap fails as insufficient coverage.
+    let capped = run_tear_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-label-cover-cap",
+            "--runs",
+            "1",
+            "--seed",
+            "1",
+        ],
+        LABEL_TESTS,
+    );
+    let rep = json(&capped, 1);
+    assert_eq!(rep["runs"], 100, "{rep}");
+    assert_eq!(rep["coverage"][0]["status"], "undecided", "{rep}");
+    assert_eq!(
+        rep["coverageFailure"]["verdict"], "insufficientCoverage",
+        "{rep}"
+    );
+    assert!(
+        rep["coverageFailure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("never hit"),
+        "{rep}"
     );
 
     // Build the fixture without a time budget, then run the slow first trial through --host
@@ -2160,7 +2230,12 @@ fn rust_label_cover_meets_fails_and_is_inconclusive_under_a_time_budget() {
             .starts_with("coverage not met after 1 passing trials:"),
         "{rep}"
     );
-    assert!(cf["replayToken"].as_str().is_some_and(|t| t.starts_with("tpbt1_")), "{rep}");
+    assert!(
+        cf["replayToken"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("tpbt1_")),
+        "{rep}"
+    );
 }
 
 #[test]
@@ -2179,10 +2254,7 @@ fn collect_changes_no_token_or_steps_and_replays_twice_identically() {
         "5",
     ];
     let without = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
-    let with_env = [
-        ("RUST_LABEL_TESTS", "1"),
-        ("RUST_LABEL_COLLECT", "1"),
-    ];
+    let with_env = [("RUST_LABEL_TESTS", "1"), ("RUST_LABEL_COLLECT", "1")];
     let with = json(&run_tear_env(&root, &args, &with_env), 0);
     assert!(without.get("labels").is_none(), "{without}");
     assert!(with["labels"]
@@ -2190,8 +2262,14 @@ fn collect_changes_no_token_or_steps_and_replays_twice_identically() {
         .unwrap()
         .iter()
         .any(|l| l["tag"] == "toggle"));
-    assert_eq!(with["lastReplayToken"], without["lastReplayToken"], "{with} {without}");
-    assert_eq!(with["totalSteps"], without["totalSteps"], "{with} {without}");
+    assert_eq!(
+        with["lastReplayToken"], without["lastReplayToken"],
+        "{with} {without}"
+    );
+    assert_eq!(
+        with["totalSteps"], without["totalSteps"],
+        "{with} {without}"
+    );
     assert_eq!(
         with["seeds"][0]["lastReplayToken"], without["seeds"][0]["lastReplayToken"],
         "{with} {without}"
@@ -2235,12 +2313,40 @@ fn multi_seed_labels_merge_in_seed_order_with_the_earliest_witness() {
     let first = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
     let second = json(&run_tear_env(&root, &args, LABEL_TESTS), 0);
     assert_eq!(first["status"], "pass", "{first}");
-    assert_eq!(first["labels"], second["labels"], "multi-seed labels differ");
+    assert_eq!(
+        first["labels"], second["labels"],
+        "multi-seed labels differ"
+    );
     let labels = first["labels"].as_array().expect("labels");
     let all = labels.iter().find(|l| l["tag"] == "all").expect("all");
     assert_eq!(all["trials"], 6, "{all}");
     assert_eq!(all["percent"], 100.0, "{all}");
-    assert_eq!(all["witness"]["seed"], "1", "{all}");
+    // Equal witness prefixes break to the earliest seed in the run's seed order.
+    let seed1 = json(
+        &run_tear_env(
+            &root,
+            &[
+                "test",
+                manifest,
+                "--test",
+                "rust-labels",
+                "--seed",
+                "1",
+                "--runs",
+                "2",
+            ],
+            LABEL_TESTS,
+        ),
+        0,
+    );
+    let seed1_all = seed1["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["tag"] == "all")
+        .unwrap()
+        .clone();
+    assert_eq!(all["witness"], seed1_all["witness"], "{all} {seed1_all}");
     let after = labels
         .iter()
         .find(|l| l["tag"] == "after-step")

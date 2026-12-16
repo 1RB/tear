@@ -4,7 +4,170 @@ use crate::output::{badge, badge_with_masked, Outcome, Verdict};
 use serde_json::{json, Value};
 use tear_mbt_core::guided::{GuidedFailure, GuidedFailureKind, GuidedStep, StepFailure};
 use tear_mbt_core::test::action_label;
+use tear_mbt_core::{CoverageOutcome, CoverageVerdict, LabelSummary};
 use tear_run::test::{BatchReport, ReplayReport};
+
+/// The JSON for collected labels, with categories omitted when they are `events`.
+pub fn labels_json(labels: &[LabelSummary]) -> Value {
+    serde_json::to_value(labels).unwrap_or(Value::Null)
+}
+
+/// The JSON for declared cover outcomes, in declaration order.
+pub fn coverage_json(coverage: &[CoverageOutcome]) -> Value {
+    serde_json::to_value(coverage).unwrap_or(Value::Null)
+}
+
+/// The dropped label count: a number, or a lower bound written with `≥` when the hashed set
+/// filled.
+pub fn labels_dropped_json(n: usize, at_least: bool) -> Value {
+    if at_least {
+        json!(format!("≥{n}"))
+    } else {
+        json!(n)
+    }
+}
+
+/// The verdict word of a cover failure, as the JSON reports it.
+pub fn coverage_verdict_name(verdict: CoverageVerdict) -> &'static str {
+    match verdict {
+        CoverageVerdict::Pass => "pass",
+        CoverageVerdict::Fail => "insufficientCoverage",
+        CoverageVerdict::Inconclusive => "inconclusiveCoverage",
+    }
+}
+
+/// The `coverageFailure` JSON object, for a failed or inconclusive cover verdict.
+pub fn coverage_failure_json(
+    verdict: Option<CoverageVerdict>,
+    message: Option<&str>,
+    token: Option<&str>,
+) -> Option<Value> {
+    let verdict = match verdict? {
+        CoverageVerdict::Pass => return None,
+        v @ (CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => v,
+    };
+    let mut out = serde_json::Map::new();
+    out.insert("verdict".to_owned(), json!(coverage_verdict_name(verdict)));
+    out.insert("message".to_owned(), json!(message.unwrap_or_default()));
+    if let Some(token) = token {
+        out.insert("replayToken".to_owned(), json!(token));
+    }
+    Some(Value::Object(out))
+}
+
+/// One report's label and cover fields, as the JSON and human summaries keep them.
+pub struct LabelReport<'a> {
+    pub labels: &'a [LabelSummary],
+    pub dropped: usize,
+    pub dropped_at_least: bool,
+    pub coverage: &'a [CoverageOutcome],
+    pub verdict: Option<CoverageVerdict>,
+    pub message: Option<&'a str>,
+    pub token: Option<&'a str>,
+}
+
+/// Adds the label and cover fields to a report, only when labels were collected or cover was
+/// declared. Reports without either stay byte-identical to before the feature.
+pub fn insert_label_report_fields(out: &mut Value, report: &LabelReport<'_>) {
+    if report.labels.is_empty()
+        && report.dropped == 0
+        && report.coverage.is_empty()
+        && report.verdict.is_none()
+    {
+        return;
+    }
+    out["labels"] = labels_json(report.labels);
+    if report.dropped > 0 {
+        out["labelsDropped"] = labels_dropped_json(report.dropped, report.dropped_at_least);
+    }
+    if !report.coverage.is_empty() {
+        out["coverage"] = coverage_json(report.coverage);
+    }
+    if let Some(failure) = coverage_failure_json(report.verdict, report.message, report.token) {
+        out["coverageFailure"] = failure;
+    }
+}
+
+fn display_label(label: &Value) -> String {
+    let tag = label["tag"].as_str().unwrap_or("?");
+    match label["category"].as_str() {
+        Some(category) => format!("{category}/{tag}"),
+        None => tag.to_owned(),
+    }
+}
+
+fn display_percent(v: f64) -> String {
+    format!("{v:.1}")
+}
+
+fn display_min_percent(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v}")
+    }
+}
+
+/// The human summary of collected labels: a table of passing-trial counts, steps and the
+/// 1-based witness step with its replay command.
+pub fn label_summary_lines(
+    labels: &Value,
+    passing: usize,
+    witness_command: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let Some(labels) = labels.as_array().filter(|a| !a.is_empty()) else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!("  labels ({passing} passing trials):")];
+    for label in labels {
+        let name = display_label(label);
+        let trials = label["trials"].as_u64().unwrap_or(0);
+        let percent = label["percent"].as_f64().unwrap_or(0.0);
+        let steps = label["steps"].as_u64().unwrap_or(0);
+        let mut line = format!(
+            "    {name}   {trials} trials ({}%), {steps} steps",
+            display_percent(percent)
+        );
+        if let Some(witness) = label.get("witness").filter(|w| w.is_object()) {
+            if let Some(token) = witness["replayToken"].as_str() {
+                line.push_str(&format!("   witness: {}", witness_command(token)));
+                if let Some(step) = witness.get("step").and_then(Value::as_u64) {
+                    line.push_str(&format!(" (step {})", step + 1));
+                }
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+/// The human summary of declared cover requirements.
+pub fn coverage_summary_lines(coverage: &Value, verdict: Option<CoverageVerdict>) -> Vec<String> {
+    let Some(coverage) = coverage.as_array() else {
+        return Vec::new();
+    };
+    coverage
+        .iter()
+        .map(|entry| {
+            let label = entry["label"].as_str().unwrap_or("?");
+            let percent = entry["percent"].as_f64().unwrap_or(0.0);
+            let min = entry["minPercent"].as_f64().unwrap_or(0.0);
+            let status = entry["status"].as_str().unwrap_or("undecided");
+            let word = match status {
+                "met" => "PASS",
+                "insufficient" => "FAIL",
+                _ if verdict == Some(CoverageVerdict::Fail) => "FAIL",
+                _ => "UNDECIDED",
+            };
+            let cmp = if status == "met" { ">=" } else { "<" };
+            format!(
+                "  coverage: {word} {label} {}% {cmp} {}% ({status})",
+                display_percent(percent),
+                display_min_percent(min)
+            )
+        })
+        .collect()
+}
 
 pub const TEST_HELP: &str = "\
 tear test — run tests: single-host tests, deterministic systems and components, Rust hosts
@@ -287,9 +450,15 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
     let passed = rep.runs_executed.saturating_sub(rep.failed_runs);
     let failed = rep.failure.is_some() || rep.failed_runs > 0;
     let masked = !rep.masked_bugs.is_empty();
+    let cover_failed = rep.coverage_verdict == Some(CoverageVerdict::Fail);
+    let cover_inconclusive = rep.coverage_verdict == Some(CoverageVerdict::Inconclusive);
     let verdict = if failed {
         Verdict::Fail
     } else if rep.runs_executed == 0 {
+        Verdict::Unknown
+    } else if cover_failed {
+        Verdict::Fail
+    } else if cover_inconclusive {
         Verdict::Unknown
     } else {
         Verdict::Pass
@@ -304,13 +473,44 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
     } else {
         ""
     };
-    let mut lines = vec![format!(
+    let mut head = format!(
         "{} test {id} ({target}) — {passed}/{} passed, {} failed ({} steps){budget}",
         badge_with_masked(verdict, masked),
         rep.runs_executed,
         rep.failed_runs,
         rep.total_steps
-    )];
+    );
+    if matches!(
+        rep.coverage_verdict,
+        Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive)
+    ) {
+        if let Some(message) = &rep.coverage_message {
+            head.push_str(&format!(" — {message}"));
+        }
+    }
+    let mut lines = vec![head];
+    let labels_value = labels_json(&rep.labels);
+    let coverage_value = coverage_json(&rep.coverage);
+    if !rep.labels.is_empty() || !rep.coverage.is_empty() {
+        lines.extend(label_summary_lines(&labels_value, passed, |token| {
+            replay_command(target, id, suffix, token)
+        }));
+        lines.extend(coverage_summary_lines(
+            &coverage_value,
+            rep.coverage_verdict,
+        ));
+        if rep.labels_dropped > 0 {
+            lines.push(format!(
+                "  labels dropped: {}{}",
+                if rep.labels_dropped_at_least {
+                    "≥"
+                } else {
+                    ""
+                },
+                rep.labels_dropped
+            ));
+        }
+    }
     if rep.seeds.len() > 1 {
         lines.extend(rep.seeds.iter().map(seed_line));
     }
@@ -342,7 +542,7 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
             parts.join(", ")
         ));
     }
-    let json = json!({
+    let mut json = json!({
         "operation": "test",
         "testId": id,
         "target": target,
@@ -371,6 +571,18 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
         "bug": bug,
         "status": verdict.as_str(),
     });
+    insert_label_report_fields(
+        &mut json,
+        &LabelReport {
+            labels: &rep.labels,
+            dropped: rep.labels_dropped,
+            dropped_at_least: rep.labels_dropped_at_least,
+            coverage: &rep.coverage,
+            verdict: rep.coverage_verdict,
+            message: rep.coverage_message.as_deref(),
+            token: rep.coverage_replay_token.as_deref(),
+        },
+    );
     Outcome::Result {
         verdict,
         human: lines.join("\n"),
@@ -457,7 +669,7 @@ pub fn format_replay(
             parts.join(", ")
         ));
     }
-    let json = json!({
+    let mut json = json!({
         "operation": "replay",
         "testId": test,
         "target": target,
@@ -476,6 +688,9 @@ pub fn format_replay(
         "bug": bug,
         "status": verdict.as_str(),
     });
+    if !shown.boot_labels.is_empty() {
+        json["bootLabels"] = serde_json::to_value(&shown.boot_labels).unwrap_or(Value::Null);
+    }
     Outcome::Result {
         verdict,
         human: lines.join("\n"),
@@ -539,6 +754,43 @@ mod tests {
     use tear_mbt_core::guided::GuidedFailureKind;
     use tear_mbt_core::FieldDiff;
     use tear_pbt_core::FailureOrigin;
+
+    #[test]
+    fn dropped_labels_report_an_exact_count_or_a_lower_bound() {
+        assert_eq!(labels_dropped_json(0, false), json!(0));
+        assert_eq!(labels_dropped_json(44, false), json!(44));
+        assert_eq!(labels_dropped_json(4096, true), json!("≥4096"));
+        let mut out = json!({});
+        insert_label_report_fields(
+            &mut out,
+            &LabelReport {
+                labels: &[],
+                dropped: 44,
+                dropped_at_least: false,
+                coverage: &[],
+                verdict: None,
+                message: None,
+                token: None,
+            },
+        );
+        assert_eq!(out["labels"], json!([]));
+        assert_eq!(out["labelsDropped"], 44);
+        assert!(out.get("coverage").is_none());
+        let mut plain = json!({});
+        insert_label_report_fields(
+            &mut plain,
+            &LabelReport {
+                labels: &[],
+                dropped: 0,
+                dropped_at_least: false,
+                coverage: &[],
+                verdict: None,
+                message: None,
+                token: None,
+            },
+        );
+        assert_eq!(plain, json!({}));
+    }
 
     #[test]
     fn failure_lines_renders_absent_diff_sides_as_missing() {

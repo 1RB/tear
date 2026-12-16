@@ -34,6 +34,10 @@ use tear_mbt_core::system::{
     SystemReport, SystemRunConfig, SystemStep, SystemTrialReport, UNKNOWN_ROUTE_HINT,
 };
 use tear_mbt_core::test::{glob_match, TestInfo};
+use tear_mbt_core::{
+    format_coverage_failure, merge_label_summaries, CoverageOutcome, CoverageVerdict, LabelSummary,
+};
+use tear_pbt_core::runner::coverage::{coverage_status, CoverageStatus};
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_run::system::{drive, DriverProcess, SystemHostSpec, SystemHosts, Transcript};
 use tear_run::HostCommand;
@@ -549,6 +553,7 @@ impl SystemFile {
                 let mut hosts =
                     self.hosts(opts, &names, data.path(), None, component_out.as_deref());
                 let mut seeds = Vec::new();
+                let mut seed_reports: Vec<SystemReport> = Vec::new();
                 let mut failure: Option<Value> = None;
                 let mut budget_reached = false;
                 let (mut runs_so_far, mut failures_so_far) = (0usize, 0usize);
@@ -591,9 +596,11 @@ impl SystemFile {
                     if failure.is_none() && !seed_json["failure"].is_null() {
                         failure = Some(seed_json["failure"].clone());
                     }
-                    budget_reached |= rep.stopped_early;
+                    let seed_stopped = rep.stopped_early;
+                    budget_reached |= seed_stopped;
                     seeds.push(seed_json);
-                    if rep.stopped_early {
+                    seed_reports.push(rep);
+                    if seed_stopped {
                         break;
                     }
                 }
@@ -611,6 +618,24 @@ impl SystemFile {
                     "seeds": seeds,
                 });
                 out["jobs"] = json!(1);
+                if seed_reports
+                    .iter()
+                    .any(|r| !r.labels.is_empty() || !r.coverage.is_empty())
+                {
+                    let merged = merge_system_label_reports(&seed_reports, budget_reached);
+                    crate::test_format::insert_label_report_fields(
+                        &mut out,
+                        &crate::test_format::LabelReport {
+                            labels: &merged.labels,
+                            dropped: merged.dropped,
+                            dropped_at_least: merged.dropped_at_least,
+                            coverage: &merged.coverage,
+                            verdict: merged.verdict,
+                            message: merged.message.as_deref(),
+                            token: merged.token.as_deref(),
+                        },
+                    );
+                }
                 (out, None)
             }
             SystemMode::Explore if workers > 1 => {
@@ -835,8 +860,22 @@ impl SystemFile {
         let mut steps: Vec<Value> = trial.steps.iter().map(recording::manifest_step).collect();
         let mut boot = recording::add_backend(&mut steps, &trial.trace);
         if let Some(state) = &trial.boot_state {
+            if !boot.is_object() {
+                boot = json!({});
+            }
             if let Value::Object(b) = &mut boot {
                 b.insert("state".to_owned(), state.clone());
+            }
+        }
+        if !trial.boot_labels.is_empty() {
+            if !boot.is_object() {
+                boot = json!({});
+            }
+            if let Value::Object(b) = &mut boot {
+                b.insert(
+                    "labels".to_owned(),
+                    serde_json::to_value(&trial.boot_labels).unwrap_or(Value::Null),
+                );
             }
         }
         let services = sys.services.clone();
@@ -904,6 +943,12 @@ fn system_verdict(mode: &SystemMode, report: &Value, same: bool) -> Verdict {
         || matches!(mode, SystemMode::Shrink(_))
     {
         Verdict::Unknown
+    } else if matches!(mode, SystemMode::Explore) {
+        match report["coverageFailure"]["verdict"].as_str() {
+            Some("insufficientCoverage") => Verdict::Fail,
+            Some("inconclusiveCoverage") => Verdict::Unknown,
+            _ => Verdict::Pass,
+        }
     } else {
         Verdict::Pass
     }
@@ -1049,7 +1094,148 @@ fn explore_json(rep: &SystemReport, keep_going: bool) -> Value {
             .collect::<Vec<_>>()
             .into();
     }
+    crate::test_format::insert_label_report_fields(
+        &mut out,
+        &crate::test_format::LabelReport {
+            labels: &rep.labels,
+            dropped: rep.labels_dropped,
+            dropped_at_least: rep.labels_dropped_at_least,
+            coverage: &rep.coverage,
+            verdict: rep.coverage_verdict,
+            message: rep.coverage_message.as_deref(),
+            token: rep.coverage_replay_token.as_deref(),
+        },
+    );
     out
+}
+
+/// One system run's labels merged over several seeds, in seed order.
+struct MergedLabels {
+    labels: Vec<LabelSummary>,
+    dropped: usize,
+    dropped_at_least: bool,
+    coverage: Vec<CoverageOutcome>,
+    verdict: Option<CoverageVerdict>,
+    message: Option<String>,
+    token: Option<String>,
+}
+
+fn merge_system_label_reports(reports: &[SystemReport], stopped_early: bool) -> MergedLabels {
+    let passing: Vec<usize> = reports
+        .iter()
+        .map(|r| r.runs_executed.saturating_sub(r.failed_runs))
+        .collect();
+    let total: usize = passing.iter().sum();
+    let parts: Vec<(usize, Vec<LabelSummary>)> = passing
+        .iter()
+        .zip(reports)
+        .map(|(passing, r)| (*passing, r.labels.clone()))
+        .collect();
+    let labels = merge_label_summaries(&parts);
+    let dropped = reports.iter().map(|r| r.labels_dropped).sum();
+    let dropped_at_least = reports.iter().any(|r| r.labels_dropped_at_least);
+    let Some(first) = reports
+        .iter()
+        .find_map(|r| (!r.coverage.is_empty()).then_some(&r.coverage))
+    else {
+        return MergedLabels {
+            labels,
+            dropped,
+            dropped_at_least,
+            coverage: Vec::new(),
+            verdict: None,
+            message: None,
+            token: None,
+        };
+    };
+    let coverage: Vec<CoverageOutcome> = first
+        .iter()
+        .map(|req| {
+            let trials: usize = reports
+                .iter()
+                .map(|r| {
+                    r.coverage
+                        .iter()
+                        .find(|c| c.label == req.label && c.min_percent == req.min_percent)
+                        .map_or(0, |c| c.trials)
+                })
+                .sum();
+            let percent = if total == 0 {
+                0.0
+            } else {
+                trials as f64 / total as f64 * 100.0
+            };
+            let status = if total == 0 {
+                CoverageStatus::Undecided
+            } else {
+                coverage_status(total, trials, req.min_percent)
+            };
+            CoverageOutcome {
+                label: req.label.clone(),
+                min_percent: req.min_percent,
+                trials,
+                percent,
+                status,
+            }
+        })
+        .collect();
+    if total == 0 {
+        return MergedLabels {
+            labels,
+            dropped,
+            dropped_at_least,
+            coverage,
+            verdict: None,
+            message: None,
+            token: None,
+        };
+    }
+    let all_met = coverage.iter().all(|r| r.status == CoverageStatus::Met);
+    let any_insufficient = coverage
+        .iter()
+        .any(|r| r.status == CoverageStatus::Insufficient);
+    let any_undecided = coverage
+        .iter()
+        .any(|r| r.status == CoverageStatus::Undecided);
+    let seed_verdicts: Vec<CoverageVerdict> =
+        reports.iter().filter_map(|r| r.coverage_verdict).collect();
+    let verdict = if all_met {
+        Some(CoverageVerdict::Pass)
+    } else if any_insufficient || seed_verdicts.contains(&CoverageVerdict::Fail) {
+        Some(CoverageVerdict::Fail)
+    } else if any_undecided {
+        if stopped_early || seed_verdicts.contains(&CoverageVerdict::Inconclusive) {
+            Some(CoverageVerdict::Inconclusive)
+        } else {
+            Some(CoverageVerdict::Fail)
+        }
+    } else {
+        Some(CoverageVerdict::Pass)
+    };
+    let (message, token) = match verdict {
+        Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => {
+            let message = format_coverage_failure(&coverage, total);
+            let first_unmet = coverage.iter().find(|r| r.status != CoverageStatus::Met);
+            let token = first_unmet.and_then(|r| {
+                labels
+                    .iter()
+                    .find(|l| l.category.is_none() && l.tag == r.label)
+                    .and_then(|l| l.witness.as_ref())
+                    .map(|w| w.replay_token.clone())
+            });
+            (Some(message), token)
+        }
+        _ => (None, None),
+    };
+    MergedLabels {
+        labels,
+        dropped,
+        dropped_at_least,
+        coverage,
+        verdict,
+        message,
+        token,
+    }
 }
 
 fn replay_json(rep: &SystemTrialReport) -> Value {
@@ -1058,7 +1244,7 @@ fn replay_json(rep: &SystemTrialReport) -> Value {
         &rep.failure,
         Some((_, tear_mbt_core::system::SystemFailureKind::Error { phase, message, .. })) if tear_mbt_core::is_stale_token(phase, message)
     );
-    json!({
+    let mut out = json!({
         "operation": "replay",
         "token": rep.token,
         "reproducedFailure": rep.failure.is_some() && !stale,
@@ -1071,7 +1257,11 @@ fn replay_json(rep: &SystemTrialReport) -> Value {
             "origin": origin_json(o), "kind": k, "replayToken": rep.token,
         })),
         "steps": rep.steps.iter().map(step_json).collect::<Vec<_>>(),
-    })
+    });
+    if !rep.boot_labels.is_empty() {
+        out["bootLabels"] = serde_json::to_value(&rep.boot_labels).unwrap_or(Value::Null);
+    }
+    out
 }
 
 fn merged_masked(seeds: &[Value]) -> Value {
@@ -1682,7 +1872,44 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
             " — stale token: the test's choices changed, so it can't replay; run tear test for a new one",
         );
     }
+    if let Some(message) = r["coverageFailure"]["message"].as_str() {
+        head.push_str(&format!(" — {message}"));
+    }
     lines.push(head);
+    if let Some(labels) = r.get("labels").filter(|v| !v.is_null()) {
+        let passing = passing_trials(r);
+        let witness_command = |token: &str| {
+            replay_command(
+                &display_path(&sys.file),
+                sys.id(),
+                &sys.conditions,
+                opts,
+                token,
+            )
+        };
+        lines.extend(crate::test_format::label_summary_lines(
+            labels,
+            passing,
+            witness_command,
+        ));
+        let cover_verdict = match r["coverageFailure"]["verdict"].as_str() {
+            Some("insufficientCoverage") => Some(CoverageVerdict::Fail),
+            Some("inconclusiveCoverage") => Some(CoverageVerdict::Inconclusive),
+            _ => None,
+        };
+        if let Some(coverage) = r.get("coverage") {
+            lines.extend(crate::test_format::coverage_summary_lines(
+                coverage,
+                cover_verdict,
+            ));
+        }
+        if let Some(dropped) = r.get("labelsDropped").filter(|v| !v.is_null()) {
+            match dropped {
+                Value::String(s) => lines.push(format!("  labels dropped: {s}")),
+                other => lines.push(format!("  labels dropped: {other}")),
+            }
+        }
+    }
     let f = &r["failure"];
     let failures = r["failures"].as_array().map_or(&[][..], Vec::as_slice);
     if r["keepGoing"] == json!(true) && !failures.is_empty() {
@@ -1782,6 +2009,21 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
         )),
     }
     lines.join("\n")
+}
+
+/// The passing trials a system report's human summary counts labels over.
+fn passing_trials(report: &Value) -> usize {
+    let Some(runs) = report["runs"].as_u64() else {
+        return 0;
+    };
+    let failed = report["failedRuns"].as_u64().unwrap_or_else(|| {
+        if report["failure"].is_null() {
+            0
+        } else {
+            1
+        }
+    });
+    runs.saturating_sub(failed) as usize
 }
 
 /// One failure: its head, its steps (`steps` when it has none of its own: a replay's) and the
@@ -2916,6 +3158,221 @@ mod tests {
         assert!(stack.contains("<projectRoot>/app/main.ts:12:3"), "{stack}");
         assert!(stack.contains("<tearRoot>/host/src/x.ts:4:1"), "{stack}");
         assert!(!stack.contains("checkout-a"), "{stack}");
+    }
+
+    fn summary(
+        tag: &str,
+        trials: usize,
+        steps: usize,
+        seed: u64,
+        prefix_len: usize,
+    ) -> LabelSummary {
+        LabelSummary {
+            tag: tag.to_owned(),
+            category: None,
+            trials,
+            steps,
+            percent: 100.0,
+            witness: Some(tear_mbt_core::LabelWitness {
+                replay_token: format!("tpbt1_{seed}_{prefix_len}"),
+                step: Some(0),
+                seed,
+                run_index: 0,
+                prefix_len,
+                seed_rank: 0,
+            }),
+        }
+    }
+
+    fn system_report(
+        labels: Vec<LabelSummary>,
+        coverage: Vec<CoverageOutcome>,
+        verdict: Option<CoverageVerdict>,
+        message: Option<&str>,
+        token: Option<&str>,
+    ) -> SystemReport {
+        SystemReport {
+            runs_executed: 4,
+            total_steps: 8,
+            total_turns: 4,
+            failure: None,
+            failures: Vec::new(),
+            failed_runs: 0,
+            occurrences: Vec::new(),
+            masked: BTreeMap::new(),
+            masked_issues: BTreeMap::new(),
+            last_token: String::new(),
+            stopped_early: false,
+            labels,
+            labels_dropped: 0,
+            labels_dropped_at_least: false,
+            coverage,
+            coverage_verdict: verdict,
+            coverage_message: message.map(str::to_owned),
+            coverage_replay_token: token.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn explore_and_replay_json_carry_labels_and_cover_without_changing_plain_reports() {
+        use tear_protocol::Label;
+
+        let plain = explore_json(
+            &system_report(Vec::new(), Vec::new(), None, None, None),
+            false,
+        );
+        for field in ["labels", "labelsDropped", "coverage", "coverageFailure"] {
+            assert!(plain.get(field).is_none(), "{field}: {plain}");
+        }
+
+        let coverage = vec![CoverageOutcome {
+            label: "rare".to_owned(),
+            min_percent: 5.0,
+            trials: 1,
+            percent: 25.0,
+            status: CoverageStatus::Insufficient,
+        }];
+        let failed = explore_json(
+            &system_report(
+                vec![summary("rare", 1, 2, 7, 1)],
+                coverage,
+                Some(CoverageVerdict::Fail),
+                Some("coverage not met after 4 passing trials: rare in 25.0% of trials, needs 5% (insufficient)"),
+                Some("tpbt1_7_1"),
+            ),
+            false,
+        );
+        assert_eq!(failed["labels"][0]["tag"], "rare", "{failed}");
+        assert_eq!(failed["labels"][0]["witness"]["replayToken"], "tpbt1_7_1");
+        assert!(failed.get("labelsDropped").is_none(), "{failed}");
+        assert_eq!(failed["coverage"][0]["status"], "insufficient", "{failed}");
+        assert_eq!(
+            failed["coverageFailure"]["verdict"], "insufficientCoverage",
+            "{failed}"
+        );
+        assert_eq!(failed["coverageFailure"]["replayToken"], "tpbt1_7_1");
+        assert!(failed["coverageFailure"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("coverage not met after 4 passing trials:"));
+
+        let step = SystemStep {
+            index: 0,
+            action: json!({ "app": { "kind": "go" } }),
+            tag: "app/go".to_owned(),
+            route: "app".to_owned(),
+            reply: None,
+            state: None,
+            snapshot: None,
+            events: Vec::new(),
+            failures: Vec::new(),
+            streams: Vec::new(),
+            fallbacks: 0,
+            turns: 1,
+            start_ns: 0,
+            now_ns: 1,
+            labels: vec![Label::event("step"), Label::in_category("phase", "p")],
+        };
+        let replay = replay_json(&SystemTrialReport {
+            failure: None,
+            steps: vec![step],
+            export_steps: Vec::new(),
+            boot_state: None,
+            boot_labels: vec![Label::event("boot")],
+            token: "tpbt1_x".to_owned(),
+            trace: Vec::new(),
+            masked: BTreeMap::new(),
+            masked_issues: BTreeMap::new(),
+            turns: 1,
+        });
+        assert!(replay.get("labels").is_none(), "{replay}");
+        assert!(replay.get("coverage").is_none(), "{replay}");
+        assert_eq!(
+            replay["steps"][0]["labels"],
+            json!([{ "tag": "step" }, { "tag": "p", "category": "phase" }]),
+            "{replay}"
+        );
+        assert_eq!(replay["bootLabels"], json!([{ "tag": "boot" }]), "{replay}");
+    }
+
+    #[test]
+    fn merged_system_seeds_keep_seed_order_trials_and_shortest_witness() {
+        let first = system_report(
+            vec![summary("a", 2, 4, 1, 2)],
+            vec![CoverageOutcome {
+                label: "a".to_owned(),
+                min_percent: 0.0,
+                trials: 2,
+                percent: 50.0,
+                status: CoverageStatus::Met,
+            }],
+            Some(CoverageVerdict::Pass),
+            None,
+            None,
+        );
+        let mut second = system_report(
+            vec![summary("a", 1, 1, 2, 1)],
+            vec![CoverageOutcome {
+                label: "a".to_owned(),
+                min_percent: 0.0,
+                trials: 1,
+                percent: 50.0,
+                status: CoverageStatus::Met,
+            }],
+            Some(CoverageVerdict::Pass),
+            None,
+            None,
+        );
+        second.runs_executed = 2;
+        second.failed_runs = 0;
+        let merged = merge_system_label_reports(&[first, second], false);
+        assert_eq!(merged.labels.len(), 1, "{:?}", merged.labels);
+        let a = &merged.labels[0];
+        assert_eq!((a.trials, a.steps), (3, 5));
+        assert_eq!(a.percent, 50.0);
+        assert_eq!(
+            a.witness.as_ref().unwrap().seed,
+            2,
+            "the shorter prefix wins regardless of seed"
+        );
+        assert_eq!(merged.coverage[0].trials, 3);
+        assert_eq!(merged.coverage[0].percent, 50.0);
+        assert_eq!(merged.verdict, Some(CoverageVerdict::Pass));
+    }
+
+    #[test]
+    fn system_verdict_fails_on_cover_and_bounds_an_inconclusive_cover() {
+        let failed = json!({
+            "operation": "test", "runs": 5, "failure": null,
+            "coverageFailure": { "verdict": "insufficientCoverage" },
+        });
+        assert_eq!(
+            system_verdict(&SystemMode::Explore, &failed, true),
+            Verdict::Fail
+        );
+        let inconclusive = json!({
+            "operation": "test", "runs": 5, "failure": null,
+            "coverageFailure": { "verdict": "inconclusiveCoverage" },
+        });
+        assert_eq!(
+            system_verdict(&SystemMode::Explore, &inconclusive, true),
+            Verdict::Unknown
+        );
+        // A trial failure wins over cover; replay stays pass.
+        let mut both = inconclusive.clone();
+        both["failure"] = json!({ "kind": { "kind": "assert" } });
+        assert_eq!(
+            system_verdict(&SystemMode::Explore, &both, true),
+            Verdict::Fail
+        );
+        let replay = json!({
+            "operation": "replay",
+            "coverageFailure": { "verdict": "insufficientCoverage" },
+        });
+        assert_eq!(
+            system_verdict(&SystemMode::Replay("t".into()), &replay, true),
+            Verdict::Pass
+        );
     }
 
     #[test]
