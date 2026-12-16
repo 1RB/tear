@@ -1876,6 +1876,9 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
         head.push_str(&format!(" — {message}"));
     }
     lines.push(head);
+    if let Some(names) = crate::test_format::json_label_names(&r["bootLabels"]) {
+        lines.push(format!("  boot labels: {names}"));
+    }
     if let Some(labels) = r.get("labels").filter(|v| !v.is_null()) {
         let passing = passing_trials(r);
         let witness_command = |token: &str| {
@@ -1937,6 +1940,17 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
         lines.push("  the token passes; nothing to shrink".to_owned());
     } else if let Some(steps) = r["steps"].as_array() {
         lines.push(format!("  replayed {} steps; no failure", steps.len()));
+        // Steps are only listed on a passing replay when one collected labels, so output
+        // without labels stays as short as before.
+        if steps
+            .iter()
+            .any(|s| crate::test_format::json_label_names(&s["labels"]).is_some())
+        {
+            lines.push("  steps:".to_owned());
+            for s in steps {
+                lines.extend(system_step_lines(s));
+            }
+        }
     }
     if let Some(seeds) = r["seeds"].as_array() {
         for seed in seeds {
@@ -2033,40 +2047,49 @@ fn failure_lines(
     let mut lines = failure_head(f);
     let steps = f["steps"].as_array().or(steps);
     for s in steps.into_iter().flatten() {
-        let devs: Vec<String> = s["streams"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|st| {
-                format!(
-                    "{} {}",
-                    st["stream"].as_str().unwrap_or("?"),
-                    st["decisions"].as_array().map_or(0, Vec::len)
-                )
-            })
-            .collect();
-        let devs = if devs.is_empty() {
-            String::new()
-        } else {
-            format!("   [{}]", devs.join(", "))
-        };
-        lines.push(format!(
-            "    {} {}{devs}",
-            s["tag"].as_str().unwrap_or("?"),
-            s["action"]
-        ));
-        if let Some(reply) = s.get("reply").filter(|r| !r.is_null()) {
-            lines.push(format!("       reply: {reply}"));
-        }
-        if let Some(state) = s.get("state").filter(|r| !r.is_null()) {
-            lines.push(format!("       state: {state}"));
-        }
+        lines.extend(system_step_lines(s));
     }
     if let Some(t) = f["replayToken"].as_str() {
         lines.push(format!(
             "  replay: {}",
             replay_command(&display_path(&sys.file), sys.id(), &sys.conditions, opts, t)
         ));
+    }
+    lines
+}
+
+/// One system step: its tag and action, then its reply, state and labels when present.
+fn system_step_lines(s: &Value) -> Vec<String> {
+    let devs: Vec<String> = s["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|st| {
+            format!(
+                "{} {}",
+                st["stream"].as_str().unwrap_or("?"),
+                st["decisions"].as_array().map_or(0, Vec::len)
+            )
+        })
+        .collect();
+    let devs = if devs.is_empty() {
+        String::new()
+    } else {
+        format!("   [{}]", devs.join(", "))
+    };
+    let mut lines = vec![format!(
+        "    {} {}{devs}",
+        s["tag"].as_str().unwrap_or("?"),
+        s["action"]
+    )];
+    if let Some(reply) = s.get("reply").filter(|r| !r.is_null()) {
+        lines.push(format!("       reply: {reply}"));
+    }
+    if let Some(state) = s.get("state").filter(|r| !r.is_null()) {
+        lines.push(format!("       state: {state}"));
+    }
+    if let Some(names) = crate::test_format::json_label_names(&s["labels"]) {
+        lines.push(format!("       labels: {names}"));
     }
     lines
 }
@@ -3334,6 +3357,67 @@ mod tests {
         assert_eq!(merged.coverage[0].trials, 3);
         assert_eq!(merged.coverage[0].percent, 50.0);
         assert_eq!(merged.verdict, Some(CoverageVerdict::Pass));
+    }
+
+    #[test]
+    fn zero_seed_sweep_reports_cover_like_a_zero_trial_run() {
+        let cover = vec![
+            CoverRequirement {
+                label: "rare".to_owned(),
+                min_percent: 50.0,
+            },
+            CoverRequirement {
+                label: "once".to_owned(),
+                min_percent: 0.0,
+            },
+        ];
+        let merged = empty_system_label_report(&cover);
+        assert_eq!(merged.labels.len(), 2, "{:?}", merged.labels);
+        assert_eq!(merged.labels[0].tag, "once");
+        assert_eq!(merged.labels[0].trials, 0);
+        assert_eq!(merged.labels[0].percent, 0.0);
+        assert_eq!(merged.coverage.len(), 2);
+        assert_eq!(merged.coverage[0].label, "rare");
+        assert_eq!(merged.coverage[0].trials, 0);
+        assert_eq!(merged.coverage[0].status, CoverageStatus::Insufficient);
+        assert_eq!(merged.verdict, None);
+        assert_eq!(merged.message, None);
+        assert_eq!(merged.token, None);
+        let mut out = json!({});
+        crate::test_format::insert_label_report_fields(
+            &mut out,
+            &crate::test_format::LabelReport {
+                labels: &merged.labels,
+                dropped: merged.dropped,
+                dropped_at_least: merged.dropped_at_least,
+                coverage: &merged.coverage,
+                verdict: merged.verdict,
+                message: merged.message.as_deref(),
+                token: merged.token.as_deref(),
+            },
+        );
+        assert_eq!(out["labels"][0]["trials"], 0, "{out}");
+        assert_eq!(out["coverage"][0]["status"], "insufficient", "{out}");
+        assert!(out.get("coverageFailure").is_none(), "{out}");
+    }
+
+    #[test]
+    fn system_step_lines_shows_labels_under_their_step() {
+        let step = json!({
+            "tag": "app/go",
+            "action": { "app": { "kind": "go" } },
+            "labels": [{ "tag": "step" }, { "tag": "p", "category": "phase" }],
+        });
+        let lines = system_step_lines(&step);
+        assert_eq!(
+            lines,
+            s(&[
+                "    app/go {\"app\":{\"kind\":\"go\"}}",
+                "       labels: step, phase/p",
+            ])
+        );
+        let plain = json!({ "tag": "app/go", "action": { "app": { "kind": "go" } } });
+        assert_eq!(system_step_lines(&plain).len(), 1);
     }
 
     #[test]

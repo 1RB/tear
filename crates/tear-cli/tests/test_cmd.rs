@@ -2051,6 +2051,37 @@ fn rust_labels_report_labels_witnesses_boot_labels_and_replay_without_an_aggrega
             .any(|l| l["tag"] == "boot-phase" && l["category"] == "phase"),
         "{boot:?}"
     );
+    let human_replay = run_tear_human_env(
+        &root,
+        &[
+            "test",
+            manifest,
+            "--test",
+            "rust-labels",
+            "--replay",
+            after_token,
+        ],
+        LABEL_TESTS,
+    );
+    assert_eq!(
+        human_replay.status.code(),
+        Some(0),
+        "{}",
+        said(&human_replay)
+    );
+    let text = said(&human_replay);
+    assert!(
+        text.lines().any(|l| l.trim_start().starts_with("labels:")
+            && l.contains("after-step")
+            && l.contains("phase/step-phase")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l.starts_with("  boot labels:")
+            && l.contains("boot-open")
+            && l.contains("phase/boot-phase")),
+        "{text}"
+    );
 
     // The boot witness is a zero-step token whose replay keeps the boot labels.
     let all_token = all["witness"]["replayToken"].as_str().unwrap();
