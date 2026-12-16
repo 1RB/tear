@@ -34,7 +34,7 @@ Everything below is re-exported at the crate root.
 
 ```rust
 pub trait Host: Send + Sync + 'static {
-    type App: Send + 'static;
+    type App: 'static;
     type Action: Serialize + DeserializeOwned + Send;
     type Reply: Serialize;
     type Snap: Serialize;
@@ -72,6 +72,8 @@ pub trait Host: Send + Sync + 'static {
 | `scheduler` | At open, for an app that runs its own tasks | The `StepScheduler` the runtime asks at each scheduling point. |
 | `next_timer_ns` | With a scheduler or its own clock | The earliest pending virtual timer, in Unix-epoch nanoseconds. |
 | `close` | At the end of a trial | Stops the app. Defaults to dropping it. |
+
+`App` doesn't need to be `Send` because hooks run on the serving thread; `parallel_round` still needs `App: Sync`.
 
 A host's hooks run inside the read-only observation guard when tear is only observing: scheduling work in `observe` fails the trial with `settle-did-work`.
 
@@ -144,7 +146,7 @@ pub struct World<'a, S> {
     pub bug: Option<String>,
     pub now_ns: u64,
     pub snapshots: &'a BTreeMap<String, Value>,
-    pub apps: &'a BTreeMap<String, Box<dyn Any + Send>>,
+    pub apps: &'a BTreeMap<String, Box<dyn Any>>,
     pub calls: &'a [OpenCall],
     pub env: Env<'a>,
     // …

@@ -70,7 +70,7 @@ pub struct HostCtx {
 ///
 /// open starts each trial afresh; act, round, settle, observe and close get the app it returned.
 pub trait Host: Send + Sync + 'static {
-    type App: Send + 'static;
+    type App: 'static;
     type Action: Serialize + DeserializeOwned + Send;
     type Reply: Serialize;
     /// The app's snapshot at quiet; None when the host has none.
@@ -381,7 +381,7 @@ pub struct World<'a, S> {
     pub bug: Option<String>,
     pub now_ns: u64,
     pub snapshots: &'a BTreeMap<String, Value>,
-    pub apps: &'a BTreeMap<String, Box<dyn Any + Send>>,
+    pub apps: &'a BTreeMap<String, Box<dyn Any>>,
     pub calls: &'a [OpenCall],
     pub env: Env<'a>,
     events: &'a RefCell<Vec<Event>>,
@@ -398,7 +398,7 @@ impl<'a, S> World<'a, S> {
         bug: Option<String>,
         now_ns: u64,
         snapshots: &'a BTreeMap<String, Value>,
-        apps: &'a BTreeMap<String, Box<dyn Any + Send>>,
+        apps: &'a BTreeMap<String, Box<dyn Any>>,
         calls: &'a [OpenCall],
         events: &'a RefCell<Vec<Event>>,
         recorder: &'a Recorder,

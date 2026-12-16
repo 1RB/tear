@@ -398,7 +398,7 @@ struct Session {
     step_open: bool,
     /// How much of the scheduler's log replies have carried.
     reported: (usize, u64),
-    trial: Box<dyn Any + Send>,
+    trial: Box<dyn Any>,
     round: Vec<QueuedAct>,
     round_expected: usize,
     round_schedule: Option<Schedule>,

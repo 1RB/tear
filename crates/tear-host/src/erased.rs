@@ -83,7 +83,7 @@ pub struct ActOutcome {
 
 /// A host with its app type erased.
 pub trait ErasedHost: Send + Sync {
-    fn open(&self, ctx: &HostCtx) -> Result<Box<dyn Any + Send>, Failure>;
+    fn open(&self, ctx: &HostCtx) -> Result<Box<dyn Any>, Failure>;
     fn act(
         &self,
         app: &mut dyn Any,
@@ -100,11 +100,11 @@ pub trait ErasedHost: Send + Sync {
     fn settle(&self, app: &mut dyn Any, ctx: &HostCtx) -> Result<(), String>;
     fn scheduler<'a>(&'a self, app: &'a dyn Any) -> Option<&'a Mutex<StepScheduler>>;
     fn next_timer_ns(&self, app: &dyn Any) -> Option<u64>;
-    fn close(&self, app: Box<dyn Any + Send>, ctx: &HostCtx);
+    fn close(&self, app: Box<dyn Any>, ctx: &HostCtx);
 }
 
 impl<H: Host> ErasedHost for H {
-    fn open(&self, ctx: &HostCtx) -> Result<Box<dyn Any + Send>, Failure> {
+    fn open(&self, ctx: &HostCtx) -> Result<Box<dyn Any>, Failure> {
         Ok(Box::new(Host::open(self, ctx)?))
     }
 
@@ -158,7 +158,7 @@ impl<H: Host> ErasedHost for H {
         Host::next_timer_ns(self, app)
     }
 
-    fn close(&self, app: Box<dyn Any + Send>, ctx: &HostCtx) {
+    fn close(&self, app: Box<dyn Any>, ctx: &HostCtx) {
         let app = app.downcast::<H::App>().expect("a host's own app");
         Host::close(self, *app, ctx);
     }
@@ -195,7 +195,7 @@ impl HostEntry {
 /// process can serve tests with different app, action and state types.
 pub trait ErasedTest: Send + Sync {
     fn info(&self) -> TestInfo;
-    fn open(&self, open: &OpenParams) -> Result<Box<dyn Any + Send>, TestError>;
+    fn open(&self, open: &OpenParams) -> Result<Box<dyn Any>, TestError>;
     fn choices(
         &self,
         trial: &mut dyn Any,
@@ -230,7 +230,7 @@ pub trait ErasedTest: Send + Sync {
     fn state(&self, trial: &dyn Any) -> Result<Option<Value>, TestError>;
     fn next_timer_ns(&self, trial: &dyn Any) -> Option<u64>;
     fn scheduler<'a>(&'a self, trial: &'a dyn Any) -> Option<&'a Mutex<StepScheduler>>;
-    fn close(&self, trial: Box<dyn Any + Send>);
+    fn close(&self, trial: Box<dyn Any>);
 }
 
 struct Entry {
@@ -241,7 +241,7 @@ struct Entry {
 struct Trial<T: Test> {
     state: T::State,
     entries: Vec<Entry>,
-    apps: BTreeMap<String, Box<dyn Any + Send>>,
+    apps: BTreeMap<String, Box<dyn Any>>,
     snapshots: BTreeMap<String, Value>,
     calls: Vec<OpenCall>,
     events: RefCell<Vec<Event>>,
@@ -349,7 +349,7 @@ impl<T: Test> ErasedTest for T {
         info
     }
 
-    fn open(&self, open: &OpenParams) -> Result<Box<dyn Any + Send>, TestError> {
+    fn open(&self, open: &OpenParams) -> Result<Box<dyn Any>, TestError> {
         let ctx = HostCtx {
             seed: open.seed,
             bug: open.bug.clone(),
@@ -701,7 +701,7 @@ impl<T: Test> ErasedTest for T {
         None
     }
 
-    fn close(&self, trial: Box<dyn Any + Send>) {
+    fn close(&self, trial: Box<dyn Any>) {
         let trial = trial.downcast::<Trial<T>>().expect("a test's own trial");
         let Trial {
             entries,
