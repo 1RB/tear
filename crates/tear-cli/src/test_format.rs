@@ -28,11 +28,10 @@ pub fn coverage_verdict_name(verdict: CoverageVerdict) -> &'static str {
     match verdict {
         CoverageVerdict::Pass => "pass",
         CoverageVerdict::Fail => "insufficientCoverage",
-        CoverageVerdict::Inconclusive => "inconclusiveCoverage",
     }
 }
 
-/// The `coverageFailure` JSON object, for a failed or inconclusive cover verdict.
+/// The `coverageFailure` JSON object, for a failed cover verdict.
 pub fn coverage_failure_json(
     verdict: Option<CoverageVerdict>,
     message: Option<&str>,
@@ -40,7 +39,7 @@ pub fn coverage_failure_json(
 ) -> Option<Value> {
     let verdict = match verdict? {
         CoverageVerdict::Pass => return None,
-        v @ (CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => v,
+        v @ CoverageVerdict::Fail => v,
     };
     let mut out = serde_json::Map::new();
     out.insert("verdict".to_owned(), json!(coverage_verdict_name(verdict)));
@@ -141,7 +140,7 @@ pub fn label_summary_lines(
 }
 
 /// The human summary of declared cover requirements.
-pub fn coverage_summary_lines(coverage: &Value, verdict: Option<CoverageVerdict>) -> Vec<String> {
+pub fn coverage_summary_lines(coverage: &Value) -> Vec<String> {
     let Some(coverage) = coverage.as_array() else {
         return Vec::new();
     };
@@ -151,13 +150,8 @@ pub fn coverage_summary_lines(coverage: &Value, verdict: Option<CoverageVerdict>
             let label = entry["label"].as_str().unwrap_or("?");
             let percent = entry["percent"].as_f64().unwrap_or(0.0);
             let min = entry["minPercent"].as_f64().unwrap_or(0.0);
-            let status = entry["status"].as_str().unwrap_or("undecided");
-            let word = match status {
-                "met" => "PASS",
-                "insufficient" => "FAIL",
-                _ if verdict == Some(CoverageVerdict::Fail) => "FAIL",
-                _ => "UNDECIDED",
-            };
+            let status = entry["status"].as_str().unwrap_or("insufficient");
+            let word = if status == "met" { "PASS" } else { "FAIL" };
             let cmp = if status == "met" { ">=" } else { "<" };
             format!(
                 "  coverage: {word} {label} {}% {cmp} {}% ({status})",
@@ -450,15 +444,12 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
     let failed = rep.failure.is_some() || rep.failed_runs > 0;
     let masked = !rep.masked_bugs.is_empty();
     let cover_failed = rep.coverage_verdict == Some(CoverageVerdict::Fail);
-    let cover_inconclusive = rep.coverage_verdict == Some(CoverageVerdict::Inconclusive);
     let verdict = if failed {
         Verdict::Fail
     } else if rep.runs_executed == 0 {
         Verdict::Unknown
     } else if cover_failed {
         Verdict::Fail
-    } else if cover_inconclusive {
-        Verdict::Unknown
     } else {
         Verdict::Pass
     };
@@ -479,10 +470,7 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
         rep.failed_runs,
         rep.total_steps
     );
-    if matches!(
-        rep.coverage_verdict,
-        Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive)
-    ) {
+    if rep.coverage_verdict == Some(CoverageVerdict::Fail) {
         if let Some(message) = &rep.coverage_message {
             head.push_str(&format!(" — {message}"));
         }
@@ -494,10 +482,7 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
         lines.extend(label_summary_lines(&labels_value, passed, |token| {
             replay_command(target, id, suffix, token)
         }));
-        lines.extend(coverage_summary_lines(
-            &coverage_value,
-            rep.coverage_verdict,
-        ));
+        lines.extend(coverage_summary_lines(&coverage_value));
         if rep.labels_dropped > 0 {
             lines.push(format!(
                 "  labels dropped: {}{}",

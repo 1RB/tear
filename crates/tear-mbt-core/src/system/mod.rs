@@ -430,7 +430,7 @@ pub struct SystemReport {
     pub coverage: Vec<CoverageOutcome>,
     /// The coverage verdict, when evaluated.
     pub coverage_verdict: Option<CoverageVerdict>,
-    /// The coverage failure message, when the verdict is fail or inconclusive.
+    /// The coverage failure message, when the verdict is fail.
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.
     pub coverage_replay_token: Option<String>,
@@ -735,7 +735,7 @@ impl SystemBatch {
     pub fn new(rc: &SystemRunConfig<'_>) -> Self {
         let runs = rc.runs.max(1);
         let requirements = rc.cover.clone();
-        let coverage = CoverageTracker::new(requirements.clone(), runs);
+        let coverage = CoverageTracker::new(requirements.clone());
         let mut labels = LabelAggregate::new();
         labels.pre_register(&requirements);
         Self {
@@ -883,18 +883,6 @@ impl SystemBatch {
                 self.found.push(trial);
             }
         }
-        if self.next == self.runs
-            && !self.stopped
-            && (self.keep_going || self.found.is_empty())
-            && !self.should_stop()
-        {
-            if let Some(target) = self
-                .coverage
-                .extend(self.report.runs_executed, &self.labels)
-            {
-                self.runs = target;
-            }
-        }
         if let Some(progress) = &self.progress {
             progress.report(BatchProgress {
                 runs: self.report.runs_executed,
@@ -980,14 +968,7 @@ async fn conclude(
 ) -> SystemReport {
     let mut report = batch.report.clone();
     report.stopped_early = batch.stopped_early();
-    let reached_target = report.runs_executed >= batch.coverage.target();
-    let stopped_early = report.stopped_early
-        || batch.stopped
-        || (!batch.keep_going && !batch.found.is_empty())
-        || batch.should_stop();
-    let coverage = batch
-        .coverage
-        .finalize(&batch.labels, stopped_early, reached_target);
+    let coverage = batch.coverage.finalize(&batch.labels);
     report.labels = batch.labels.summaries();
     report.labels_dropped = batch.labels.labels_dropped();
     report.labels_dropped_at_least = batch.labels.labels_dropped_at_least();

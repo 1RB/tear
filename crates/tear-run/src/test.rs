@@ -21,10 +21,10 @@ use tear_mbt_core::system::{
 };
 use tear_mbt_core::tape::StepFrame;
 use tear_mbt_core::{
-    format_coverage_failure, merge_label_summaries, BootOutcome, CoverageOutcome, CoverageVerdict,
-    HostAdapter, LabelSummary, Masks, Need, StepCommand, StepNext, StepOutcome, TestStepper,
+    coverage_status, format_coverage_failure, merge_label_summaries, BootOutcome, CoverageOutcome,
+    CoverageStatus, CoverageVerdict, HostAdapter, LabelSummary, Masks, Need, StepCommand, StepNext,
+    StepOutcome, TestStepper,
 };
-use tear_pbt_core::runner::coverage::{coverage_status, CoverageStatus};
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::TokenDecodeError;
 
@@ -166,7 +166,7 @@ pub struct BatchReport {
     pub coverage: Vec<CoverageOutcome>,
     /// The coverage verdict, when evaluated.
     pub coverage_verdict: Option<CoverageVerdict>,
-    /// The coverage failure message, when the verdict is fail or inconclusive.
+    /// The coverage failure message, when the verdict is fail.
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.
     pub coverage_replay_token: Option<String>,
@@ -442,8 +442,7 @@ impl<L: HostLink> SingleTest<L> {
             out.labels_dropped = out.seeds.iter().map(|s| s.report.labels_dropped).sum();
             out.labels_dropped_at_least =
                 out.seeds.iter().any(|s| s.report.labels_dropped_at_least);
-            let (coverage, verdict, message, token) =
-                merge_seed_coverage(&out.seeds, &out.labels, out.stopped_early);
+            let (coverage, verdict, message, token) = merge_seed_coverage(&out.seeds, &out.labels);
             out.coverage = coverage;
             out.coverage_verdict = verdict;
             out.coverage_message = message;
@@ -509,7 +508,6 @@ impl<L: HostLink> SingleTest<L> {
 fn merge_seed_coverage(
     seeds: &[SeedReport],
     labels: &[LabelSummary],
-    stopped_early: bool,
 ) -> (
     Vec<CoverageOutcome>,
     Option<CoverageVerdict>,
@@ -544,11 +542,7 @@ fn merge_seed_coverage(
             } else {
                 trials as f64 / total as f64 * 100.0
             };
-            let status = if total == 0 {
-                CoverageStatus::Undecided
-            } else {
-                coverage_status(total, trials, req.min_percent)
-            };
+            let status = coverage_status(total, trials, req.min_percent);
             CoverageOutcome {
                 label: req.label.clone(),
                 min_percent: req.min_percent,
@@ -562,31 +556,13 @@ fn merge_seed_coverage(
         return (results, None, None, None);
     }
     let all_met = results.iter().all(|r| r.status == CoverageStatus::Met);
-    let any_insufficient = results
-        .iter()
-        .any(|r| r.status == CoverageStatus::Insufficient);
-    let any_undecided = results
-        .iter()
-        .any(|r| r.status == CoverageStatus::Undecided);
-    let seed_verdicts: Vec<CoverageVerdict> = seeds
-        .iter()
-        .filter_map(|s| s.report.coverage_verdict)
-        .collect();
     let verdict = if all_met {
         Some(CoverageVerdict::Pass)
-    } else if any_insufficient || seed_verdicts.contains(&CoverageVerdict::Fail) {
-        Some(CoverageVerdict::Fail)
-    } else if any_undecided {
-        if stopped_early || seed_verdicts.contains(&CoverageVerdict::Inconclusive) {
-            Some(CoverageVerdict::Inconclusive)
-        } else {
-            Some(CoverageVerdict::Fail)
-        }
     } else {
-        Some(CoverageVerdict::Pass)
+        Some(CoverageVerdict::Fail)
     };
     let (message, token) = match verdict {
-        Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => {
+        Some(CoverageVerdict::Fail) => {
             let message = format_coverage_failure(&results, total);
             let first_unmet = results.iter().find(|r| r.status != CoverageStatus::Met);
             let token = first_unmet.and_then(|r| {

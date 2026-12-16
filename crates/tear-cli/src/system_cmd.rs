@@ -35,9 +35,9 @@ use tear_mbt_core::system::{
 };
 use tear_mbt_core::test::{glob_match, TestInfo};
 use tear_mbt_core::{
-    format_coverage_failure, merge_label_summaries, CoverageOutcome, CoverageVerdict, LabelSummary,
+    coverage_status, format_coverage_failure, merge_label_summaries, CoverageOutcome,
+    CoverageStatus, CoverageVerdict, LabelSummary,
 };
-use tear_pbt_core::runner::coverage::{coverage_status, CoverageStatus};
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_run::system::{drive, DriverProcess, SystemHostSpec, SystemHosts, Transcript};
 use tear_run::HostCommand;
@@ -622,7 +622,7 @@ impl SystemFile {
                     .iter()
                     .any(|r| !r.labels.is_empty() || !r.coverage.is_empty())
                 {
-                    let merged = merge_system_label_reports(&seed_reports, budget_reached);
+                    let merged = merge_system_label_reports(&seed_reports);
                     crate::test_format::insert_label_report_fields(
                         &mut out,
                         &crate::test_format::LabelReport {
@@ -946,7 +946,6 @@ fn system_verdict(mode: &SystemMode, report: &Value, same: bool) -> Verdict {
     } else if matches!(mode, SystemMode::Explore) {
         match report["coverageFailure"]["verdict"].as_str() {
             Some("insufficientCoverage") => Verdict::Fail,
-            Some("inconclusiveCoverage") => Verdict::Unknown,
             _ => Verdict::Pass,
         }
     } else {
@@ -1120,7 +1119,7 @@ struct MergedLabels {
     token: Option<String>,
 }
 
-fn merge_system_label_reports(reports: &[SystemReport], stopped_early: bool) -> MergedLabels {
+fn merge_system_label_reports(reports: &[SystemReport]) -> MergedLabels {
     let passing: Vec<usize> = reports
         .iter()
         .map(|r| r.runs_executed.saturating_sub(r.failed_runs))
@@ -1165,11 +1164,7 @@ fn merge_system_label_reports(reports: &[SystemReport], stopped_early: bool) -> 
             } else {
                 trials as f64 / total as f64 * 100.0
             };
-            let status = if total == 0 {
-                CoverageStatus::Undecided
-            } else {
-                coverage_status(total, trials, req.min_percent)
-            };
+            let status = coverage_status(total, trials, req.min_percent);
             CoverageOutcome {
                 label: req.label.clone(),
                 min_percent: req.min_percent,
@@ -1191,29 +1186,13 @@ fn merge_system_label_reports(reports: &[SystemReport], stopped_early: bool) -> 
         };
     }
     let all_met = coverage.iter().all(|r| r.status == CoverageStatus::Met);
-    let any_insufficient = coverage
-        .iter()
-        .any(|r| r.status == CoverageStatus::Insufficient);
-    let any_undecided = coverage
-        .iter()
-        .any(|r| r.status == CoverageStatus::Undecided);
-    let seed_verdicts: Vec<CoverageVerdict> =
-        reports.iter().filter_map(|r| r.coverage_verdict).collect();
     let verdict = if all_met {
         Some(CoverageVerdict::Pass)
-    } else if any_insufficient || seed_verdicts.contains(&CoverageVerdict::Fail) {
-        Some(CoverageVerdict::Fail)
-    } else if any_undecided {
-        if stopped_early || seed_verdicts.contains(&CoverageVerdict::Inconclusive) {
-            Some(CoverageVerdict::Inconclusive)
-        } else {
-            Some(CoverageVerdict::Fail)
-        }
     } else {
-        Some(CoverageVerdict::Pass)
+        Some(CoverageVerdict::Fail)
     };
     let (message, token) = match verdict {
-        Some(CoverageVerdict::Fail | CoverageVerdict::Inconclusive) => {
+        Some(CoverageVerdict::Fail) => {
             let message = format_coverage_failure(&coverage, total);
             let first_unmet = coverage.iter().find(|r| r.status != CoverageStatus::Met);
             let token = first_unmet.and_then(|r| {
@@ -1892,16 +1871,8 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
             passing,
             witness_command,
         ));
-        let cover_verdict = match r["coverageFailure"]["verdict"].as_str() {
-            Some("insufficientCoverage") => Some(CoverageVerdict::Fail),
-            Some("inconclusiveCoverage") => Some(CoverageVerdict::Inconclusive),
-            _ => None,
-        };
         if let Some(coverage) = r.get("coverage") {
-            lines.extend(crate::test_format::coverage_summary_lines(
-                coverage,
-                cover_verdict,
-            ));
+            lines.extend(crate::test_format::coverage_summary_lines(coverage));
         }
         if let Some(dropped) = r.get("labelsDropped").filter(|v| !v.is_null()) {
             let at_least = r["labelsDroppedAtLeast"] == json!(true);
@@ -3231,7 +3202,7 @@ mod tests {
 
         let coverage = vec![CoverageOutcome {
             label: "rare".to_owned(),
-            min_percent: 5.0,
+            min_percent: 50.0,
             trials: 1,
             percent: 25.0,
             status: CoverageStatus::Insufficient,
@@ -3241,7 +3212,7 @@ mod tests {
                 vec![summary("rare", 1, 2, 7, 1)],
                 coverage,
                 Some(CoverageVerdict::Fail),
-                Some("coverage not met after 4 passing trials: rare in 25.0% of trials, needs 5% (insufficient)"),
+                Some("coverage not met after 4 passing trials: rare in 25.0% of trials, needs 50%"),
                 Some("tpbt1_7_1"),
             ),
             false,
@@ -3305,7 +3276,7 @@ mod tests {
             vec![summary("a", 2, 4, 1, 2)],
             vec![CoverageOutcome {
                 label: "a".to_owned(),
-                min_percent: 0.0,
+                min_percent: 50.0,
                 trials: 2,
                 percent: 50.0,
                 status: CoverageStatus::Met,
@@ -3318,7 +3289,7 @@ mod tests {
             vec![summary("a", 1, 1, 2, 1)],
             vec![CoverageOutcome {
                 label: "a".to_owned(),
-                min_percent: 0.0,
+                min_percent: 50.0,
                 trials: 1,
                 percent: 50.0,
                 status: CoverageStatus::Met,
@@ -3329,7 +3300,7 @@ mod tests {
         );
         second.runs_executed = 2;
         second.failed_runs = 0;
-        let merged = merge_system_label_reports(&[first, second], false);
+        let merged = merge_system_label_reports(&[first, second]);
         assert_eq!(merged.labels.len(), 1, "{:?}", merged.labels);
         let a = &merged.labels[0];
         assert_eq!((a.trials, a.steps), (3, 5));
@@ -3345,7 +3316,7 @@ mod tests {
     }
 
     #[test]
-    fn system_verdict_fails_on_cover_and_bounds_an_inconclusive_cover() {
+    fn system_verdict_fails_on_cover_and_bounds_zero_run_explores() {
         let failed = json!({
             "operation": "test", "runs": 5, "failure": null,
             "coverageFailure": { "verdict": "insufficientCoverage" },
@@ -3354,16 +3325,17 @@ mod tests {
             system_verdict(&SystemMode::Explore, &failed, true),
             Verdict::Fail
         );
-        let inconclusive = json!({
-            "operation": "test", "runs": 5, "failure": null,
-            "coverageFailure": { "verdict": "inconclusiveCoverage" },
+        // A zero-run explore stays bounded even when cover was declared.
+        let zero = json!({
+            "operation": "test", "runs": 0, "failure": null,
+            "coverage": [{ "status": "insufficient" }],
         });
         assert_eq!(
-            system_verdict(&SystemMode::Explore, &inconclusive, true),
+            system_verdict(&SystemMode::Explore, &zero, true),
             Verdict::Unknown
         );
         // A trial failure wins over cover; replay stays pass.
-        let mut both = inconclusive.clone();
+        let mut both = failed.clone();
         both["failure"] = json!({ "kind": { "kind": "assert" } });
         assert_eq!(
             system_verdict(&SystemMode::Explore, &both, true),
