@@ -609,6 +609,7 @@ impl SystemFile {
                 let mut out = json!({
                     "operation": "test",
                     "runs": seeds.iter().filter_map(|s| s["runs"].as_u64()).sum::<u64>(),
+                    "failedRuns": seed_reports.iter().map(|r| r.failed_runs).sum::<usize>(),
                     "totalSteps": seeds.iter().filter_map(|s| s["totalSteps"].as_u64()).sum::<u64>(),
                     "masked": masked_bugs.as_object().is_some_and(|m| !m.is_empty()),
                     "maskedBugs": masked_bugs,
