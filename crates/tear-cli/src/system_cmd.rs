@@ -33,10 +33,10 @@ use tear_mbt_core::system::{
     shrink_system, BatchPoints, BatchTrial, Links, SystemBatch, SystemConfig, SystemFailure,
     SystemReport, SystemRunConfig, SystemStep, SystemTrialReport, UNKNOWN_ROUTE_HINT,
 };
-use tear_mbt_core::test::{glob_match, TestInfo};
+use tear_mbt_core::test::{glob_match, CoverRequirement, TestInfo};
 use tear_mbt_core::{
-    coverage_status, format_coverage_failure, merge_label_summaries, CoverageOutcome,
-    CoverageStatus, CoverageVerdict, LabelSummary,
+    coverage_status, evaluate_coverage, format_coverage_failure, merge_label_summaries,
+    CoverageOutcome, CoverageStatus, CoverageVerdict, LabelAggregate, LabelSummary,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_run::system::{drive, DriverProcess, SystemHostSpec, SystemHosts, Transcript};
@@ -621,8 +621,13 @@ impl SystemFile {
                 if seed_reports
                     .iter()
                     .any(|r| !r.labels.is_empty() || !r.coverage.is_empty())
+                    || (seed_reports.is_empty() && !rc.cover.is_empty())
                 {
-                    let merged = merge_system_label_reports(&seed_reports);
+                    let merged = if seed_reports.is_empty() {
+                        empty_system_label_report(&rc.cover)
+                    } else {
+                        merge_system_label_reports(&seed_reports)
+                    };
                     crate::test_format::insert_label_report_fields(
                         &mut out,
                         &crate::test_format::LabelReport {
@@ -1117,6 +1122,22 @@ struct MergedLabels {
     verdict: Option<CoverageVerdict>,
     message: Option<String>,
     token: Option<String>,
+}
+
+/// A zero-trial seed sweep's label report: declared cover labels with zero trials and cover
+/// evaluated on zero passing trials, matching a single system run that executed none.
+fn empty_system_label_report(cover: &[CoverRequirement]) -> MergedLabels {
+    let mut aggregate = LabelAggregate::new();
+    aggregate.pre_register(cover);
+    MergedLabels {
+        labels: aggregate.summaries(),
+        dropped: aggregate.labels_dropped(),
+        dropped_at_least: aggregate.labels_dropped_at_least(),
+        coverage: evaluate_coverage(cover, &aggregate),
+        verdict: None,
+        message: None,
+        token: None,
+    }
 }
 
 fn merge_system_label_reports(reports: &[SystemReport]) -> MergedLabels {
