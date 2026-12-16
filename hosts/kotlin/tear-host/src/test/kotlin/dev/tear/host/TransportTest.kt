@@ -21,7 +21,9 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
@@ -91,6 +93,9 @@ class TransportTest {
         assertEquals(HostTarget.Tcp("127.0.0.1", 9000), parseTarget("tcp://LOCALHOST:9000"))
         assertEquals(HostTarget.Tcp("::1", 9000), parseTarget("[::1]:9000"))
         assertEquals(HostTarget.Tcp("::1", 9000), parseTarget("tcp://[::1]:9000"))
+        assertEquals(HostTarget.Tcp("::1", 9000), parseTarget("::1:9000"))
+        assertEquals(HostTarget.Tcp("::1", 9000), parseTarget("tcp://::1:9000"))
+        assertEquals(HostTarget.Tcp("::1", 0), parseTarget("::1:0"))
         assertEquals(HostTarget.Unix("/tmp/host.sock"), parseTarget("/tmp/host.sock"))
         assertEquals(HostTarget.Unix("/tmp/tear:1"), parseTarget("/tmp/tear:1"))
         assertEquals(HostTarget.Unix("/tmp/host.sock"), parseTarget("unix:///tmp/host.sock"))
@@ -111,6 +116,10 @@ class TransportTest {
             "tcp://0.0.0.0:9999",
             "[::2]:9000",
             "tcp://[fe80::1]:9000",
+            "fe80::1:9000",
+            "2001:db8::1:9000",
+            "tcp://fe80::1:9000",
+            "tcp://2001:db8::1:9000",
         )) {
             val error = assertThrows("expected $raw to be refused", IllegalArgumentException::class.java) {
                 parseTarget(raw)
@@ -134,6 +143,9 @@ class TransportTest {
             "tcp://127.0.0.1:70000",
             "tcp://[::1]:bad",
             "tcp://[::1]:70000",
+            "::1:99999",
+            "tcp://::1:99999",
+            "tcp://zz::1:9000",
             "tcp://bad",
             "tcp://",
         )) {
@@ -212,11 +224,14 @@ class TransportTest {
 
     @Test
     fun tcpTransportRefusesAConnectionWithoutAListener() {
-        val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
-        val port = server.localPort
-        server.close()
-        val transport = TcpTransport("127.0.0.1", port, connectTimeoutMs = 500)
-        assertThrows(IOException::class.java) { transport.open() }
+        val bound = Socket()
+        bound.bind(InetSocketAddress("127.0.0.1", 0))
+        try {
+            val transport = TcpTransport("127.0.0.1", bound.localPort, connectTimeoutMs = 500)
+            assertThrows(IOException::class.java) { transport.open() }
+        } finally {
+            bound.close()
+        }
     }
 
     // ---- openEnvironment with TEAR_SOCKET over loopback TCP ------------------------------

@@ -94,7 +94,6 @@ private fun namesHostPort(text: String): Boolean {
     }
     val colon = text.lastIndexOf(':')
     if (colon <= 0 || colon == text.length - 1) return false
-    if (text.substring(0, colon).contains(':')) return false
     val port = text.substring(colon + 1)
     return port.isNotEmpty() && port.all { it in '0'..'9' }
 }
@@ -119,7 +118,7 @@ private fun parseHostPort(raw: String, text: String): HostTarget.Tcp {
             throw IllegalArgumentException("not a TCP address: " + raw + " (missing a TCP port)")
         }
         host = text.substring(0, colon)
-        if (host.contains(':')) {
+        if (host.contains(':') && parseIpv6Address(host) == null) {
             throw IllegalArgumentException("not a TCP address: " + raw + " (bracket an IPv6 address like [::1]:PORT)")
         }
         portText = text.substring(colon + 1)
@@ -164,16 +163,20 @@ private fun isLoopbackIpv4(host: String): Boolean {
     return octets[0] == 127
 }
 
-private fun isLoopbackIpv6(host: String): Boolean {
+private fun parseIpv6Address(host: String): InetAddress? {
+    if (!host.contains(':')) return null
     if (!host.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) {
-        return false
+        return null
     }
     return try {
-        InetAddress.getByName(host).isLoopbackAddress
+        InetAddress.getByName(host)
     } catch (_: Exception) {
-        false
+        null
     }
 }
+
+private fun isLoopbackIpv6(host: String): Boolean =
+    parseIpv6Address(host)?.isLoopbackAddress == true
 
 /** Parses `TEAR_CHANNEL_FDS` ("3,4") into the read and write descriptor numbers. */
 public fun parseChannelFds(raw: String?): Pair<Int, Int>? {
