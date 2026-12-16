@@ -203,6 +203,9 @@ pub fn coverage_summary_lines(coverage: &Value) -> Vec<String> {
             let percent = entry["percent"].as_f64().unwrap_or(0.0);
             let min = entry["minPercent"].as_f64().unwrap_or(0.0);
             let status = entry["status"].as_str().unwrap_or("insufficient");
+            if status != "met" && min == 0.0 {
+                return format!("  coverage: FAIL {label} never hit (needs at least one)");
+            }
             let word = if status == "met" { "PASS" } else { "FAIL" };
             let cmp = if status == "met" { ">=" } else { "<" };
             format!(
@@ -851,6 +854,42 @@ mod tests {
             },
         );
         assert_eq!(plain, json!({}));
+    }
+
+    #[test]
+    fn coverage_summary_for_min_zero_never_hit_says_needs_at_least_one() {
+        let coverage = json!([
+            { "label": "never", "minPercent": 0.0, "trials": 0, "percent": 0.0, "status": "insufficient" },
+            { "label": "rare", "minPercent": 99.0, "trials": 0, "percent": 0.0, "status": "insufficient" }
+        ]);
+        assert_eq!(
+            coverage_summary_lines(&coverage),
+            vec![
+                "  coverage: FAIL never never hit (needs at least one)",
+                "  coverage: FAIL rare 0.0% < 99% (insufficient)",
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_label_shorthand_shows_categories_when_not_events() {
+        let labels = vec![
+            Label::event("interrupt-after-rewrite"),
+            Label::in_category("phase", "p"),
+        ];
+        assert_eq!(
+            step_labels_line(&labels).unwrap(),
+            "       labels: interrupt-after-rewrite, phase/p"
+        );
+        assert_eq!(
+            boot_labels_line(&labels).unwrap(),
+            "  boot labels: interrupt-after-rewrite, phase/p"
+        );
+        assert!(step_labels_line(&[]).is_none());
+        assert!(boot_labels_line(&[]).is_none());
+        let json_labels = json!([{ "tag": "a" }, { "tag": "b", "category": "phase" }]);
+        assert_eq!(json_label_names(&json_labels).unwrap(), "a, phase/b");
+        assert!(json_label_names(&json!([])).is_none());
     }
 
     #[test]
