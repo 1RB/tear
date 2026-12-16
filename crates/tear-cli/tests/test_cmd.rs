@@ -1233,14 +1233,60 @@ fn a_rust_crate_is_rebuilt_after_a_path_dependency_edit_and_reused_when_unchange
 #[test]
 fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
     let project = rust_host_with_a_path_dependency();
+    let target = project.path().join("host/target");
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_dot_host_with_a_symlinked_target_dir_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // `CARGO_TARGET_DIR` reached through a symlink, as `/tmp` and `/var` are on macOS: tear
+    // reads the crate from its real path, so the target dir must be compared the same way.
+    let link = project.path().join("link");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_dot_host_whose_target_dir_is_a_symlink_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // `target` itself a symlink to a build cache in the crate, named by its canonical path so
+    // only the link is in play.
+    let host = std::fs::canonicalize(project.path().join("host")).unwrap();
+    let cache = host.join("build-cache");
+    std::fs::create_dir(&cache).unwrap();
+    let target = host.join("target");
+    std::os::unix::fs::symlink(&cache, &target).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &target, ".");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rerun_if_changed_target_host_with_a_symlinked_parent_is_not_rebuilt_when_unchanged() {
+    let project = rust_host_with_a_path_dependency();
+    // The build script names the target dir itself, which cargo lists by the crate's real
+    // path, while `CARGO_TARGET_DIR` reaches it through a symlinked parent.
+    let link = project.path().join("link");
+    std::os::unix::fs::symlink(project.path(), &link).unwrap();
+    assert_a_rerun_if_changed_host_is_not_rebuilt(&project, &link.join("host/target"), "target");
+}
+
+/// Runs the host whose build script prints `cargo:rerun-if-changed=<listed>` three times
+/// against `target`: unchanged it is reused, and after an edit the new code is tested.
+fn assert_a_rerun_if_changed_host_is_not_rebuilt(
+    project: &tempfile::TempDir,
+    target: &Path,
+    listed: &str,
+) {
     std::fs::write(
         project.path().join("host/build.rs"),
-        "fn main() {\n    println!(\"cargo:rerun-if-changed=.\");\n}\n",
+        format!("fn main() {{\n    println!(\"cargo:rerun-if-changed={listed}\");\n}}\n"),
     )
     .unwrap();
     let manifest = project.path().join("host/Cargo.toml");
     let manifest = manifest.to_str().unwrap().to_owned();
-    let target = project.path().join("host/target");
     let bin = target.join("debug").join(format!(
         "tear-cli-test-host{}",
         std::env::consts::EXE_SUFFIX
@@ -1249,7 +1295,7 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
         Command::new(tear_bin())
             .args(["--json", "test", &manifest, "--runs", "3"])
             .current_dir(project.path())
-            .env("CARGO_TARGET_DIR", &target)
+            .env("CARGO_TARGET_DIR", target)
             .output()
             .unwrap()
     };
@@ -1258,7 +1304,7 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
     assert_eq!(first["status"], "pass", "{first}");
     let built = std::fs::metadata(&bin).unwrap().modified().unwrap();
 
-    // The build script names the crate root, which contains `target/`: the files cargo writes
+    // The build script names the target dir or a directory holding it: the files cargo writes
     // there after linking must not make the binary stale.
     let again = run();
     json(&again, 0);
@@ -1272,6 +1318,17 @@ fn a_rerun_if_changed_dot_host_is_not_rebuilt_when_unchanged() {
         built,
         "nothing changed, so the binary must not be rebuilt"
     );
+
+    // The app's step changes: the next run must test the new code, not the old binary.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        project.path().join("rust-host-step/src/lib.rs"),
+        "pub const STEP: u64 = 2;\n",
+    )
+    .unwrap();
+    let changed = json(&run(), 1);
+    assert_eq!(operator(&changed), "assert:count-agrees", "{changed}");
+    assert_eq!(changed["failure"]["kind"]["phase"], "check", "{changed}");
 }
 
 #[test]
