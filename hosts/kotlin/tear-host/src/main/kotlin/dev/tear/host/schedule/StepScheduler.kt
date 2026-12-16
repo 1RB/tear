@@ -105,9 +105,6 @@ class StepScheduler(
         this.schedule = schedule
     }
 
-    /** The round size the step's schedule announced: wait for that many calls before running. */
-    fun expectedCalls(): Int = schedule?.calls?.coerceAtLeast(1) ?: 1
-
     /** The runnable tasks in the default order. */
     fun order(runnable: List<Task>): List<Task> {
         fun rank(task: Task): Int = demoted.indexOf(task.id)
@@ -188,17 +185,6 @@ class StepScheduler(
         decisions.add(ScheduleDecision(pick = index, runnable = ordered.map { it.id }))
         val chosen = ordered[index]
         return runnable.indexOfFirst { it === chosen }.takeIf { it >= 0 } ?: runnable.indexOf(chosen)
-    }
-
-    /**
-     * The replay's decisions addressed by label that matched no choice point so far (the code
-     * renamed a task, or the race moved). They never apply by index on the way.
-     */
-    fun unmatched(): List<ReplayDecision> {
-        val active = schedule as? Schedule.Replay ?: return emptyList()
-        return active.replay.filterIndexed { i, decision ->
-            decision.among != null && !used[i]
-        }
     }
 
     /** The step's log so far. */

@@ -405,10 +405,9 @@ internal class GenericTrial<S>(
 
     /**
      * Moves the trial's clock to the latest request's nowNs, running every timer that falls due on
-     * the way. A system clock follows real time itself, so it is left alone.
+     * the way.
      */
     private fun advanceClock() {
-        if (clock is SystemHostClock) return
         if (now <= clock.nowNs) return
         clock.drainDue(now)
         clock.advanceTo(now)
@@ -416,7 +415,6 @@ internal class GenericTrial<S>(
 
     /** Runs the timers already due at the trial's current time, as a turn begins. */
     private fun drainTimers() {
-        if (clock is SystemHostClock) return
         clock.drainDue(now)
     }
 
