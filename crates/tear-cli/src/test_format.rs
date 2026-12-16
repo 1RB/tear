@@ -23,10 +23,18 @@ pub fn actions_json(actions: &[ActionSummary]) -> Value {
 }
 
 /// Adds explore action totals to a report, with drops only when some tags exceeded the cap.
-pub fn insert_action_report_fields(out: &mut Value, actions: &[ActionSummary], dropped: usize) {
+pub fn insert_action_report_fields(
+    out: &mut Value,
+    actions: &[ActionSummary],
+    dropped: usize,
+    dropped_at_least: bool,
+) {
     out["actions"] = actions_json(actions);
     if dropped > 0 {
         out["actionsDropped"] = json!(dropped);
+        if dropped_at_least {
+            out["actionsDroppedAtLeast"] = json!(true);
+        }
     }
 }
 
@@ -661,7 +669,12 @@ pub fn format_batch(rep: &BatchReport, target: &str, suffix: &str, bug: &Value) 
             token: rep.coverage_replay_token.as_deref(),
         },
     );
-    insert_action_report_fields(&mut json, &rep.actions, rep.actions_dropped);
+    insert_action_report_fields(
+        &mut json,
+        &rep.actions,
+        rep.actions_dropped,
+        rep.actions_dropped_at_least,
+    );
     Outcome::Result {
         verdict,
         human: lines.join("\n"),

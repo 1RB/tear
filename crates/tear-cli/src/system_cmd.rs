@@ -36,7 +36,7 @@ use tear_mbt_core::system::{
 use tear_mbt_core::test::{glob_match, CoverRequirement, TestInfo};
 use tear_mbt_core::{
     coverage_status, evaluate_coverage, format_coverage_failure, merge_action_summaries,
-    merge_label_summaries, ActionSummary, CoverageOutcome, CoverageStatus, CoverageVerdict,
+    merge_label_summaries, ActionMergePart, CoverageOutcome, CoverageStatus, CoverageVerdict,
     LabelAggregate, LabelSummary,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
@@ -643,15 +643,20 @@ impl SystemFile {
                         },
                     );
                 }
-                let action_parts: Vec<(Vec<ActionSummary>, usize)> = seed_reports
+                let action_parts: Vec<ActionMergePart> = seed_reports
                     .iter()
-                    .map(|r| (r.actions.clone(), r.actions_dropped))
+                    .map(|r| ActionMergePart {
+                        actions: r.actions.clone(),
+                        dropped_tags: r.actions_dropped_tags.clone(),
+                        dropped_at_least: r.actions_dropped_at_least,
+                    })
                     .collect();
-                let (actions, actions_dropped) = merge_action_summaries(&action_parts);
+                let merged_actions = merge_action_summaries(&action_parts);
                 crate::test_format::insert_action_report_fields(
                     &mut out,
-                    &actions,
-                    actions_dropped,
+                    &merged_actions.actions,
+                    merged_actions.dropped(),
+                    merged_actions.dropped_at_least,
                 );
                 (out, None)
             }
@@ -1122,7 +1127,12 @@ fn explore_json(rep: &SystemReport, keep_going: bool) -> Value {
             token: rep.coverage_replay_token.as_deref(),
         },
     );
-    crate::test_format::insert_action_report_fields(&mut out, &rep.actions, rep.actions_dropped);
+    crate::test_format::insert_action_report_fields(
+        &mut out,
+        &rep.actions,
+        rep.actions_dropped,
+        rep.actions_dropped_at_least,
+    );
     out
 }
 
@@ -3249,6 +3259,8 @@ mod tests {
             coverage_replay_token: token.map(str::to_owned),
             actions: Vec::new(),
             actions_dropped: 0,
+            actions_dropped_at_least: false,
+            actions_dropped_tags: Default::default(),
         }
     }
 

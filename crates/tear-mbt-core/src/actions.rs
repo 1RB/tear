@@ -12,6 +12,8 @@ use tear_pbt_core::rank_to_value;
 
 /// The most distinct action tags one run tracks.
 pub const MAX_ACTION_TAGS_PER_RUN: usize = 256;
+/// The most distinct dropped action tags kept by identity for merging seeds.
+pub const MAX_DROPPED_ACTION_TAGS: usize = 4096;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ActionEntry {
@@ -83,7 +85,7 @@ fn chosen_indices(frame: &StepFrame, choice_count: usize) -> Vec<usize> {
 pub struct ActionTally {
     entries: BTreeMap<String, ActionEntry>,
     dropped: BTreeSet<String>,
-    dropped_extra: usize,
+    dropped_at_least: bool,
 }
 
 impl ActionTally {
@@ -99,10 +101,21 @@ impl ActionTally {
             return;
         }
         if self.entries.len() >= MAX_ACTION_TAGS_PER_RUN {
-            self.dropped.insert(tag);
+            self.record_dropped(tag);
             return;
         }
         self.entries.insert(tag, entry);
+    }
+
+    fn record_dropped(&mut self, tag: String) {
+        if self.entries.contains_key(&tag) || self.dropped.contains(&tag) {
+            return;
+        }
+        if self.dropped.len() >= MAX_DROPPED_ACTION_TAGS {
+            self.dropped_at_least = true;
+            return;
+        }
+        self.dropped.insert(tag);
     }
 
     /// Commits one explored trial's offered and chosen counts, passing or failing.
@@ -129,13 +142,21 @@ impl ActionTally {
         for (tag, entry) in other.entries {
             self.add_entry(tag, entry);
         }
-        self.dropped.extend(other.dropped);
-        self.dropped_extra += other.dropped_extra;
+        for tag in other.dropped {
+            self.record_dropped(tag);
+        }
+        self.dropped_at_least |= other.dropped_at_least;
         self.dropped.retain(|tag| !self.entries.contains_key(tag));
     }
 
-    /// Merges one report's summaries (from an earlier seed) into this tally.
-    pub fn merge_summaries(&mut self, summaries: &[ActionSummary], dropped: usize) {
+    /// Merges one report's summaries and dropped tag identities (from an earlier seed) into
+    /// this tally, keeping the first 256 distinct tracked tags in deterministic order.
+    pub fn merge_summaries(
+        &mut self,
+        summaries: &[ActionSummary],
+        dropped_tags: &BTreeSet<String>,
+        dropped_at_least: bool,
+    ) {
         for summary in summaries {
             self.add_entry(
                 summary.tag.clone(),
@@ -146,7 +167,10 @@ impl ActionTally {
                 },
             );
         }
-        self.dropped_extra += dropped;
+        for tag in dropped_tags {
+            self.record_dropped(tag.clone());
+        }
+        self.dropped_at_least |= dropped_at_least;
         self.dropped.retain(|tag| !self.entries.contains_key(tag));
     }
 
@@ -165,19 +189,56 @@ impl ActionTally {
 
     /// Distinct tags left out because the cap was reached.
     pub fn dropped(&self) -> usize {
-        self.dropped.len() + self.dropped_extra
+        self.dropped.len()
+    }
+
+    /// The dropped count is a lower bound (the dropped-tag set filled).
+    pub fn dropped_at_least(&self) -> bool {
+        self.dropped_at_least
+    }
+
+    /// The dropped tag identities kept for merging seeds.
+    pub fn dropped_tags(&self) -> &BTreeSet<String> {
+        &self.dropped
+    }
+}
+
+/// One seed's action report as the input to [`merge_action_summaries`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActionMergePart {
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped tag identities (bounded to [`MAX_DROPPED_ACTION_TAGS`]).
+    pub dropped_tags: BTreeSet<String>,
+    /// The dropped count is a lower bound (the dropped-tag set filled).
+    pub dropped_at_least: bool,
+}
+
+/// The merged action report of several seeds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergedActions {
+    pub actions: Vec<ActionSummary>,
+    pub dropped_tags: BTreeSet<String>,
+    pub dropped_at_least: bool,
+}
+
+impl MergedActions {
+    /// Distinct tags left out because the cap was reached.
+    pub fn dropped(&self) -> usize {
+        self.dropped_tags.len()
     }
 }
 
 /// Merges several seeds' action summaries in seed order, enforcing the cap deterministically.
-pub fn merge_action_summaries(
-    parts: &[(Vec<ActionSummary>, usize)],
-) -> (Vec<ActionSummary>, usize) {
+pub fn merge_action_summaries(parts: &[ActionMergePart]) -> MergedActions {
     let mut tally = ActionTally::new();
-    for (summaries, dropped) in parts {
-        tally.merge_summaries(summaries, *dropped);
+    for part in parts {
+        tally.merge_summaries(&part.actions, &part.dropped_tags, part.dropped_at_least);
     }
-    (tally.summaries(), tally.dropped())
+    MergedActions {
+        actions: tally.summaries(),
+        dropped_tags: tally.dropped_tags().clone(),
+        dropped_at_least: tally.dropped_at_least(),
+    }
 }
 
 #[cfg(test)]
@@ -286,11 +347,33 @@ mod tests {
         let skip = summaries.iter().find(|s| s.tag == "skip").unwrap();
         assert_eq!((skip.offered, skip.chosen, skip.trials), (3, 1, 1));
 
-        let (by_reports, dropped) = merge_action_summaries(&[
-            (first.summaries(), first.dropped()),
-            (second.summaries(), second.dropped()),
+        let by_reports = merge_action_summaries(&[
+            ActionMergePart {
+                actions: first.summaries(),
+                dropped_tags: first.dropped_tags().clone(),
+                dropped_at_least: first.dropped_at_least(),
+            },
+            ActionMergePart {
+                actions: second.summaries(),
+                dropped_tags: second.dropped_tags().clone(),
+                dropped_at_least: second.dropped_at_least(),
+            },
         ]);
-        assert_eq!(dropped, 0);
-        assert_eq!(by_reports, summaries);
+        assert_eq!(by_reports.dropped(), 0);
+        assert_eq!(by_reports.actions, summaries);
+    }
+
+    #[test]
+    fn dropped_tag_set_is_bounded_and_marks_at_least() {
+        let mut tally = ActionTally::new();
+        let mut trial = TrialActions::default();
+        for i in 0..(MAX_ACTION_TAGS_PER_RUN + MAX_DROPPED_ACTION_TAGS + 100) {
+            trial.offered.insert(format!("a{i:05}"), 1);
+        }
+        tally.commit_trial(&trial);
+        assert_eq!(tally.summaries().len(), MAX_ACTION_TAGS_PER_RUN);
+        assert_eq!(tally.dropped(), MAX_DROPPED_ACTION_TAGS);
+        assert!(tally.dropped_at_least());
+        assert_eq!(tally.dropped_tags().len(), MAX_DROPPED_ACTION_TAGS);
     }
 }

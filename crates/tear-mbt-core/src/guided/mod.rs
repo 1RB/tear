@@ -175,6 +175,8 @@ fn empty_report(test_id: String) -> GuidedReport {
         coverage_replay_token: None,
         actions: Vec::new(),
         actions_dropped: 0,
+        actions_dropped_at_least: false,
+        actions_dropped_tags: Default::default(),
     }
 }
 
@@ -426,6 +428,8 @@ pub(crate) async fn guided_run(port: &mut Port, cfg: &GuidedConfig<'_>) -> Guide
     report.coverage_replay_token = coverage.replay_token;
     report.actions = action_tally.summaries();
     report.actions_dropped = action_tally.dropped();
+    report.actions_dropped_at_least = action_tally.dropped_at_least();
+    report.actions_dropped_tags = action_tally.dropped_tags().clone();
 
     if let Some(first) = report.failures.first().cloned() {
         let secondary_failures = if cfg.keep_going {

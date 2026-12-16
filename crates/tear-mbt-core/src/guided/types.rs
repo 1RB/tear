@@ -7,7 +7,7 @@ use crate::tape_walk::{ActionWeight, TraceStep};
 use crate::test::{assert_operators, error_origin, known_bug_origin, Name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::FailureOrigin;
@@ -537,6 +537,12 @@ pub struct GuidedReport {
     /// Distinct dropped action tags when the 256-tag cap was reached.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub actions_dropped: usize,
+    /// The dropped count is a lower bound (the dropped-tag set filled).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub actions_dropped_at_least: bool,
+    /// Distinct dropped action tag identities, kept for merging seeds.
+    #[serde(skip)]
+    pub actions_dropped_tags: BTreeSet<String>,
 }
 
 impl GuidedReport {
