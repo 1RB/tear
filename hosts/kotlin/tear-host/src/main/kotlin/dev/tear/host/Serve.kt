@@ -412,10 +412,9 @@ internal class GenericTrial<S>(
 
     /**
      * Moves the trial's clock to the latest request's nowNs, running every timer that falls due on
-     * the way. A system clock follows real time itself, so it is left alone.
+     * the way.
      */
     private fun advanceClock() {
-        if (clock is SystemHostClock) return
         if (now <= clock.nowNs) return
         clock.drainDue(now)
         clock.advanceTo(now)
@@ -423,7 +422,6 @@ internal class GenericTrial<S>(
 
     /** Runs the timers already due at the trial's current time, as a turn begins. */
     private fun drainTimers() {
-        if (clock is SystemHostClock) return
         clock.drainDue(now)
     }
 
@@ -449,6 +447,13 @@ internal class GenericTrial<S>(
         null
     }
 
+    /** A detached copy of [value] so later mutation of a backing map or list cannot alias it. */
+    private fun deepCopy(value: JsonValue): JsonValue = when (value) {
+        is JsonObject -> JsonObject(LinkedHashMap(value.entries.mapValues { deepCopy(it.value) }))
+        is JsonArray -> JsonArray(value.items.map { deepCopy(it) })
+        else -> value
+    }
+
     private fun stateChanged(before: JsonValue?, after: JsonValue?): Boolean =
         if (before == null || after == null) before != after else !before.equalTo(after)
 
@@ -461,11 +466,20 @@ internal class GenericTrial<S>(
      * every mutable field, for full mutation detection.
      *
      * A hook that throws (a TestFailure or HostError, including the World.state setter's read-only
-     * defect) rethrows that original error untouched; its state is not compared.
+     * defect) rethrows that original error untouched; its reply still carries the state from
+     * before the hook so a mutation made before the throw never leaks into the reply.
      */
     private fun <R> readOnly(hook: String, run: () -> R): R {
-        val before = encodeStateOrNull()
-        val result = run()
+        val before = encodeStateOrNull()?.let(::deepCopy)
+        val result = try {
+            run()
+        } catch (error: Throwable) {
+            if (before != null) {
+                readOnlyBefore = before
+                hasReadOnlyBefore = true
+            }
+            throw error
+        }
         if (stateChanged(before, encodeStateOrNull())) {
             // Keep the reply's state as the pre-hook snapshot, not the corrupted state the hook
             // left behind, and refuse the hook as a defect.

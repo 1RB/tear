@@ -149,12 +149,16 @@ sealed class ReplyOutcome {
 
     data class Result(val value: JsonValue) : ReplyOutcome()
 
-    data object Pending : ReplyOutcome()
-
     data class Failed(val error: ReplyError) : ReplyOutcome()
 }
 
-/** A reply from a host: how it ended, and everything the request did. */
+/**
+ * A reply from a host: how it ended, and everything the request did.
+ *
+ * The Kotlin helper implements the synchronous single-node local-host subset: outcomes are
+ * [ReplyOutcome.Plain], [ReplyOutcome.Result] or [ReplyOutcome.Failed], `idle` is always true,
+ * and `out`, `done` and `nodes` are always written as empty arrays.
+ */
 data class ReplyPayload(
     val outcome: ReplyOutcome = ReplyOutcome.Plain,
     val nextTimerNs: ULong? = null,
@@ -358,122 +362,6 @@ internal fun checkFrame(
         refuse(null, "stray output on the protocol channel: \"" + snippet + "\"")
     }
     return trimmed
-}
-
-/**
- * Refuses a JSON text that defines the same object key twice at the same level, naming the path.
- * serde refuses these on every protocol struct, and the map a parsed value keeps would hide them.
- */
-internal fun checkNoDuplicateKeys(text: String) {
-    DuplicateKeyScanner(text).scan()
-}
-
-private class DuplicateKeyScanner(private val text: String) {
-    private var pos = 0
-
-    fun scan() {
-        scanValue("$")
-        skipWhitespace()
-        if (pos != text.length) refuse(null, "invalid JSON: trailing characters")
-    }
-
-    private fun skipWhitespace() {
-        while (pos < text.length && isAsciiSpace(text[pos])) pos += 1
-    }
-
-    private fun parseString(): String {
-        if (pos >= text.length || text[pos] != '"') refuse(null, "invalid JSON: expected a string")
-        val start = pos
-        pos += 1
-        while (pos < text.length) {
-            val ch = text[pos]
-            pos += 1
-            when {
-                ch == '\\' -> {
-                    if (pos >= text.length) refuse(null, "invalid JSON: unterminated string escape")
-                    pos += 1
-                }
-                ch == '"' -> {
-                    val raw = text.substring(start, pos)
-                    return try {
-                        (JsonParser.parse(raw) as JsonString).value
-                    } catch (e: Exception) {
-                        refuse(null, "invalid JSON string: " + e.message)
-                    }
-                }
-                ch.code < 0x20 -> refuse(null, "invalid JSON: control character in string")
-            }
-        }
-        refuse(null, "invalid JSON: unterminated string")
-    }
-
-    private fun scanValue(path: String) {
-        skipWhitespace()
-        if (pos >= text.length) refuse(null, "invalid JSON: unexpected end of value")
-        when (text[pos]) {
-            '{' -> {
-                pos += 1
-                skipWhitespace()
-                val seen = HashSet<String>()
-                if (pos < text.length && text[pos] == '}') {
-                    pos += 1
-                    return
-                }
-                while (true) {
-                    skipWhitespace()
-                    val key = parseString()
-                    if (!seen.add(key)) refuse(null, path + "." + key + ": duplicate JSON object key")
-                    skipWhitespace()
-                    if (pos >= text.length || text[pos] != ':') refuse(null, "invalid JSON: expected ':'")
-                    pos += 1
-                    scanValue(path + "." + key)
-                    skipWhitespace()
-                    if (pos >= text.length) refuse(null, "invalid JSON: unexpected end of object")
-                    when (text[pos]) {
-                        ',' -> pos += 1
-                        '}' -> {
-                            pos += 1
-                            return
-                        }
-                        else -> refuse(null, "invalid JSON: expected ',' or '}'")
-                    }
-                }
-            }
-            '[' -> {
-                pos += 1
-                skipWhitespace()
-                if (pos < text.length && text[pos] == ']') {
-                    pos += 1
-                    return
-                }
-                var index = 0
-                while (true) {
-                    scanValue(path + "[" + index + "]")
-                    index += 1
-                    skipWhitespace()
-                    if (pos >= text.length) refuse(null, "invalid JSON: unexpected end of array")
-                    when (text[pos]) {
-                        ',' -> pos += 1
-                        ']' -> {
-                            pos += 1
-                            return
-                        }
-                        else -> refuse(null, "invalid JSON: expected ',' or ']'")
-                    }
-                }
-            }
-            '"' -> {
-                parseString()
-            }
-            else -> {
-                while (pos < text.length) {
-                    val ch = text[pos]
-                    if (isAsciiSpace(ch) || ch == ',' || ch == '}' || ch == ']') break
-                    pos += 1
-                }
-            }
-        }
-    }
 }
 
 /** Validates a raw app value: no negative zero, no `__proto__`, nothing JSON cannot carry. */
