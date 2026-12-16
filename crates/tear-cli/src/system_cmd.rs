@@ -35,8 +35,8 @@ use tear_mbt_core::system::{
 };
 use tear_mbt_core::test::{glob_match, TestInfo};
 use tear_mbt_core::{
-    coverage_status, format_coverage_failure, merge_label_summaries, CoverageOutcome,
-    CoverageStatus, CoverageVerdict, LabelSummary,
+    coverage_status, format_coverage_failure, merge_action_summaries, merge_label_summaries,
+    ActionSummary, CoverageOutcome, CoverageStatus, CoverageVerdict, LabelSummary,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_run::system::{drive, DriverProcess, SystemHostSpec, SystemHosts, Transcript};
@@ -636,6 +636,16 @@ impl SystemFile {
                         },
                     );
                 }
+                let action_parts: Vec<(Vec<ActionSummary>, usize)> = seed_reports
+                    .iter()
+                    .map(|r| (r.actions.clone(), r.actions_dropped))
+                    .collect();
+                let (actions, actions_dropped) = merge_action_summaries(&action_parts);
+                crate::test_format::insert_action_report_fields(
+                    &mut out,
+                    &actions,
+                    actions_dropped,
+                );
                 (out, None)
             }
             SystemMode::Explore if workers > 1 => {
@@ -1105,6 +1115,7 @@ fn explore_json(rep: &SystemReport, keep_going: bool) -> Value {
             token: rep.coverage_replay_token.as_deref(),
         },
     );
+    crate::test_format::insert_action_report_fields(&mut out, &rep.actions, rep.actions_dropped);
     out
 }
 
@@ -1883,6 +1894,11 @@ fn human(sys: &SystemFile, opts: &SystemOpts, r: &Value, verdict: Verdict) -> St
                     .as_u64()
                     .map_or_else(|| dropped.to_string(), |n| n.to_string())
             ));
+        }
+    }
+    if let Some(actions) = r.get("actions") {
+        if let Some(line) = crate::test_format::actions_never_chosen_line(actions) {
+            lines.push(line);
         }
     }
     let f = &r["failure"];
@@ -3185,6 +3201,8 @@ mod tests {
             coverage_verdict: verdict,
             coverage_message: message.map(str::to_owned),
             coverage_replay_token: token.map(str::to_owned),
+            actions: Vec::new(),
+            actions_dropped: 0,
         }
     }
 

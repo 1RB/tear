@@ -21,9 +21,9 @@ use tear_mbt_core::system::{
 };
 use tear_mbt_core::tape::StepFrame;
 use tear_mbt_core::{
-    coverage_status, format_coverage_failure, merge_label_summaries, BootOutcome, CoverageOutcome,
-    CoverageStatus, CoverageVerdict, HostAdapter, LabelSummary, Masks, Need, StepCommand, StepNext,
-    StepOutcome, TestStepper,
+    coverage_status, format_coverage_failure, merge_action_summaries, merge_label_summaries,
+    ActionSummary, BootOutcome, CoverageOutcome, CoverageStatus, CoverageVerdict, HostAdapter,
+    LabelSummary, Masks, Need, StepCommand, StepNext, StepOutcome, TestStepper,
 };
 use tear_pbt_core::shrink::ShrinkConfig;
 use tear_pbt_core::TokenDecodeError;
@@ -170,6 +170,10 @@ pub struct BatchReport {
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.
     pub coverage_replay_token: Option<String>,
+    /// How often each choice action was offered and chosen over explored trials.
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped action tags when the 256-tag cap was reached.
+    pub actions_dropped: usize,
 }
 
 impl BatchReport {
@@ -378,6 +382,8 @@ impl<L: HostLink> SingleTest<L> {
             coverage_verdict: None,
             coverage_message: None,
             coverage_replay_token: None,
+            actions: Vec::new(),
+            actions_dropped: 0,
         };
         for seed in &out.seeds {
             let report = &seed.report;
@@ -426,6 +432,8 @@ impl<L: HostLink> SingleTest<L> {
                 out.coverage_verdict = report.coverage_verdict;
                 out.coverage_message = report.coverage_message.clone();
                 out.coverage_replay_token = report.coverage_replay_token.clone();
+                out.actions = report.actions.clone();
+                out.actions_dropped = report.actions_dropped;
             }
         } else {
             let passing: Vec<usize> = out
@@ -447,6 +455,14 @@ impl<L: HostLink> SingleTest<L> {
             out.coverage_verdict = verdict;
             out.coverage_message = message;
             out.coverage_replay_token = token;
+            let parts: Vec<(Vec<ActionSummary>, usize)> = out
+                .seeds
+                .iter()
+                .map(|s| (s.report.actions.clone(), s.report.actions_dropped))
+                .collect();
+            let (actions, dropped) = merge_action_summaries(&parts);
+            out.actions = actions;
+            out.actions_dropped = dropped;
         }
         out
     }
@@ -1065,6 +1081,8 @@ mod tests {
             coverage_verdict: None,
             coverage_message: None,
             coverage_replay_token: None,
+            actions: Vec::new(),
+            actions_dropped: 0,
         }
     }
 

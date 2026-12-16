@@ -5,6 +5,7 @@
 //! Every run is a [`Run`] its caller drives; [`drive`] does that over a [`HostAdapter`].
 //! Host processes, stand-in services, drivers and recordings are in `tear-run`.
 
+pub mod actions;
 pub mod assert_diff;
 pub mod gen_desc;
 pub mod guided;
@@ -18,6 +19,9 @@ pub mod tape;
 pub mod tape_walk;
 pub mod test;
 
+pub use actions::{
+    merge_action_summaries, ActionSummary, ActionTally, TrialActions, MAX_ACTION_TAGS_PER_RUN,
+};
 pub use assert_diff::{diff_pattern, diff_values, json_contains, variant_name, FieldDiff};
 pub use gen_desc::{desc_accepts, gen_from_desc};
 pub use guided::{

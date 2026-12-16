@@ -41,6 +41,7 @@ pub use run::{
 };
 pub use trial::{BootOutcome, StepCommand, StepNext, StepOutcome, SystemStepper};
 
+use crate::actions::{ActionSummary, ActionTally};
 use crate::assert_diff::FieldDiff;
 use crate::guided::{ActionWeight, BatchProgress, Masks, ProgressCallback, StopCallback};
 use crate::labels::{
@@ -434,6 +435,10 @@ pub struct SystemReport {
     pub coverage_message: Option<String>,
     /// The first unmet cover label's witness token, when it has one.
     pub coverage_replay_token: Option<String>,
+    /// How often each choice action was offered and chosen over explored trials.
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped action tags when the 256-tag cap was reached.
+    pub actions_dropped: usize,
 }
 
 /// One de-framed wire part produced by a fake-service delivery step, for static test export.
@@ -729,6 +734,7 @@ pub struct SystemBatch {
     progress: Option<ProgressCallback>,
     labels: LabelAggregate,
     coverage: CoverageTracker,
+    actions: ActionTally,
 }
 
 impl SystemBatch {
@@ -763,6 +769,8 @@ impl SystemBatch {
                 coverage_verdict: None,
                 coverage_message: None,
                 coverage_replay_token: None,
+                actions: Vec::new(),
+                actions_dropped: 0,
             },
             found: Vec::new(),
             stopped: false,
@@ -771,6 +779,7 @@ impl SystemBatch {
             progress: rc.progress.clone(),
             labels,
             coverage,
+            actions: ActionTally::new(),
         }
     }
 
@@ -820,6 +829,7 @@ impl SystemBatch {
     pub fn commit(&mut self, trial: BatchTrial) {
         assert!(self.takes(&trial), "trial {} is not the next", trial.run);
         let out = &trial.out;
+        self.actions.commit_trial(&out.actions);
         for ((stream, tag), n) in &out.points {
             let pct = matches!(
                 self.schedule.for_stream(stream),
@@ -976,6 +986,8 @@ async fn conclude(
     report.coverage_verdict = coverage.verdict;
     report.coverage_message = coverage.message;
     report.coverage_replay_token = coverage.replay_token;
+    report.actions = batch.actions.summaries();
+    report.actions_dropped = batch.actions.dropped();
     if !batch.found.is_empty() {
         for t in &batch.found {
             let kind = t.out.failure.clone().expect("a failing trial");

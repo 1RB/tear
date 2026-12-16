@@ -1,5 +1,6 @@
 //! Configuration and report structures for guided runs.
 
+use crate::actions::ActionSummary;
 use crate::assert_diff::FieldDiff;
 use crate::labels::{CoverageOutcome, CoverageVerdict, LabelSummary};
 use crate::tape_walk::{ActionWeight, TraceStep};
@@ -530,6 +531,12 @@ pub struct GuidedReport {
     /// The first unmet cover label's witness token, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage_replay_token: Option<String>,
+    /// How often each choice action was offered and chosen over explored trials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionSummary>,
+    /// Distinct dropped action tags when the 256-tag cap was reached.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub actions_dropped: usize,
 }
 
 impl GuidedReport {

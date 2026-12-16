@@ -912,6 +912,8 @@ mod tests {
             coverage_verdict: None,
             coverage_message: None,
             coverage_replay_token: None,
+            actions: Vec::new(),
+            actions_dropped: 0,
         }
     }
 
