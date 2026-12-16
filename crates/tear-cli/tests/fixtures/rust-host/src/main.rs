@@ -31,6 +31,7 @@ fn info(id: &str, description: &str, max_steps: u32, bug: Option<&str>, host: &s
         concurrency: None,
         allow_pending: None,
         processes: None,
+        cover: None,
     })
     .unwrap()
 }

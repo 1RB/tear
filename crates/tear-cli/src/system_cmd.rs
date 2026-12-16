@@ -280,6 +280,7 @@ impl SystemFile {
             test_id: self.id().to_owned(),
             should_stop: None,
             progress: None,
+            cover: info.cover.clone().unwrap_or_default(),
         };
         let data = data_dir().map_err(|e| CliError::new(format!("a data directory: {e}")))?;
         let names = self.names(&sys);
@@ -579,6 +580,7 @@ impl SystemFile {
                         test_id: rc.test_id.clone(),
                         should_stop: rc.should_stop.clone(),
                         progress,
+                        cover: rc.cover.clone(),
                     };
                     let rep = drive(explore_system(&sys, &one), &mut hosts)
                         .map_err(|d| CliError::new(d.describe()))?;
@@ -2189,6 +2191,7 @@ impl SystemOpts {
             test_id: file.id().to_owned(),
             should_stop: budget.should_stop(),
             progress: budget.progress(),
+            cover: file.test_info().cover.clone().unwrap_or_default(),
         }
     }
 

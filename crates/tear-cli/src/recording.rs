@@ -885,9 +885,17 @@ mod tests {
             steps,
             boot_state: None,
             boot_snapshot: None,
+            boot_labels: Vec::new(),
             failed_runs: 0,
             occurrences: Vec::new(),
             stopped_early: false,
+            labels: Vec::new(),
+            labels_dropped: 0,
+            labels_dropped_at_least: false,
+            coverage: Vec::new(),
+            coverage_verdict: None,
+            coverage_message: None,
+            coverage_replay_token: None,
         }
     }
 
@@ -916,6 +924,7 @@ mod tests {
             snapshot,
             failures,
             schedules: Default::default(),
+            labels: Vec::new(),
         }
     }
 
@@ -1323,6 +1332,7 @@ mod tests {
             turns: 3,
             start_ns: 10,
             now_ns: 2_000_010,
+            labels: Vec::new(),
         };
         let plain = manifest_step(&step);
         assert_eq!(

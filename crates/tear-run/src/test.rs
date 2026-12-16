@@ -862,6 +862,7 @@ impl SystemTest {
                 test_id: rc.test_id.clone(),
                 should_stop: rc.should_stop.clone(),
                 progress,
+                cover: rc.cover.clone(),
             };
             let report = self.run(sys, &one)?;
             runs_so_far += report.runs_executed;
@@ -922,9 +923,17 @@ mod tests {
             steps: Vec::new(),
             boot_state: None,
             boot_snapshot: None,
+            boot_labels: Vec::new(),
             failed_runs: 0,
             occurrences: Vec::new(),
             stopped_early: false,
+            labels: Vec::new(),
+            labels_dropped: 0,
+            labels_dropped_at_least: false,
+            coverage: Vec::new(),
+            coverage_verdict: None,
+            coverage_message: None,
+            coverage_replay_token: None,
         }
     }
 
@@ -938,6 +947,7 @@ mod tests {
             snapshot: None,
             failures: Vec::new(),
             schedules: BTreeMap::new(),
+            labels: Vec::new(),
         }
     }
 
