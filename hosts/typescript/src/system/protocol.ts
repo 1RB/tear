@@ -456,11 +456,56 @@ export type SystemReply =
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+const BIGINT = "a bigint inside an app value can't be sent as JSON; convert it first";
+
 function rejectBigint(_key: string, value: unknown): unknown {
-  if (typeof value === "bigint") {
-    throw new ProtocolError("a bigint inside an app value can't be sent as JSON; convert it first");
-  }
+  if (typeof value === "bigint") throw new ProtocolError(BIGINT);
   return value;
+}
+
+/** The `TypeError` JavaScriptCore's `JSON.stringify` throws at a bigint. */
+const JSC_BIGINT_MESSAGE = "JSON.stringify cannot serialize BigInt.";
+
+// Taken at load, so app code running inside `JSON.stringify` can't swap them before an error is read.
+const { getOwnPropertyDescriptor, getPrototypeOf, hasOwn } = Object;
+const TYPE_ERROR = TypeError.prototype;
+
+/** `o`'s own data property `key`, never a getter's result or an inherited `value`. */
+function ownData(o: object, key: PropertyKey): unknown {
+  const d = getOwnPropertyDescriptor(o, key);
+  return d !== undefined && hasOwn(d, "value") ? d.value : undefined;
+}
+
+/**
+ * `Error.isError` under Bun, else `undefined`. Only Bun's own global counts (a non-writable,
+ * non-configurable data property), and nothing here runs a getter. Elsewhere (Node, browsers,
+ * workerd) frames keep the replacer: V8 recurses to a different depth without one, and an engine
+ * without `Error.isError` can't tell its own errors from a proxy without running traps.
+ */
+const bunIsError = ((): ((e: unknown) => boolean) | undefined => {
+  const bun = getOwnPropertyDescriptor(globalThis, "Bun");
+  if (bun === undefined || !hasOwn(bun, "value") || bun.writable || bun.configurable || typeof bun.value !== "object") return undefined;
+  const isError = ownData(Error, "isError");
+  return typeof isError === "function" ? (isError as (e: unknown) => boolean) : undefined;
+})();
+
+/**
+ * `value` as JSON text, in one walk, with a bigint refused as a `ProtocolError`. Under Bun a
+ * replacer function takes JavaScriptCore off its fast stringify path, so the plain call runs and
+ * the engine's own bigint error is turned into that `ProtocolError` (a boxed bigint too). It is
+ * recognized by `Error.isError`, its prototype and its own `message` data property, so no app code
+ * runs; any other thrown value comes out as the same object. Exported for its equivalence test.
+ */
+export function appJson(value: unknown): string {
+  if (bunIsError === undefined) return JSON.stringify(value, rejectBigint);
+  try {
+    return JSON.stringify(value);
+  } catch (e) {
+    if (bunIsError(e) && getPrototypeOf(e) === TYPE_ERROR && ownData(e as object, "message") === JSC_BIGINT_MESSAGE) {
+      throw new ProtocolError(BIGINT);
+    }
+    throw e;
+  }
 }
 
 type Unicode = string & { isWellFormed(): boolean; toWellFormed(): string };
@@ -957,7 +1002,7 @@ function requestToJson(id: number, r: SystemRequest): Record<string, unknown> {
 
 /** Encodes a request as one line. */
 export function encodeSystemRequest(id: number, request: SystemRequest): string {
-  return unicodeOnly(JSON.stringify(requestToJson(id, request), rejectBigint)) + "\n";
+  return unicodeOnly(appJson(requestToJson(id, request))) + "\n";
 }
 
 function timer(n: bigint | null, field: string): string | null {
@@ -1018,7 +1063,7 @@ export function encodeSystemReply(reply: SystemReply): string {
   if (reply.nowNs !== undefined) out["nowNs"] = u64(reply.nowNs, "nowNs");
   if (reply.state !== undefined) out["state"] = reply.state;
   if (encodedLabels !== undefined) out["labels"] = encodedLabels;
-  return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
+  return unicodeOnly(appJson(out)) + "\n";
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1800,7 +1845,7 @@ function driverRequestToJson(id: number, r: DriverRequest): Record<string, unkno
 
 /** Encodes a driver request as one line. */
 export function encodeDriverRequest(id: number, request: DriverRequest): string {
-  return unicodeOnly(JSON.stringify(driverRequestToJson(id, request), rejectBigint)) + "\n";
+  return unicodeOnly(appJson(driverRequestToJson(id, request))) + "\n";
 }
 
 /** Encodes a driver reply as one line. */
@@ -1821,7 +1866,7 @@ export function encodeDriverReply(reply: DriverReply): string {
   }
   if (reply.state !== undefined) out["state"] = reply.state;
   if (encodedLabels !== undefined) out["labels"] = encodedLabels;
-  return unicodeOnly(JSON.stringify(out, rejectBigint)) + "\n";
+  return unicodeOnly(appJson(out)) + "\n";
 }
 
 function readDelivery(r: Reader, value: unknown, field: string): Delivery {
