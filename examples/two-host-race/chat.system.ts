@@ -111,9 +111,6 @@ export default test<Act, State>({
       case "advance":
         w.env.advance(action.env.by.ms);
         return;
-      case "restart":
-        w.env.restart(action.env.host);
-        return;
     }
   },
 
