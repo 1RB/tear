@@ -14,7 +14,7 @@
 //! its `recordDir`, and `<DIR>` gets the trial's `manifest.json` and a player (`tear view`).
 
 use super::component_build::{build_component, ComponentRef};
-use super::ts_worker::{bun, condition_args, describe_file, display_path, node};
+use super::ts_worker::{bun, condition_args, display_path, node, MbtCliResolver};
 use crate::output::{badge, badge_with_masked, shell_word, CliError, CliResult, Outcome, Verdict};
 use crate::recording;
 use crate::time_budget::{self, Budget};
@@ -136,13 +136,12 @@ pub struct SystemFile {
 
 impl SystemFile {
     /// Reads `file`'s declaration (`@tear/mbt/cli describe`), with Bun's export `conditions`.
-    pub fn load(file: &Path, conditions: &[String]) -> CliResult<Self> {
+    pub(super) fn load(file: &Path, resolver: &mut MbtCliResolver<'_>) -> CliResult<Self> {
         let file = std::fs::canonicalize(file)
             .map(strip_verbatim)
             .map_err(|e| CliError::new(format!("{}: {e}", file.display())))?;
         let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let cli = super::ts_worker::mbt_cli(&dir, conditions)?;
-        let described = describe_file(&file, conditions)?;
+        let (cli, described) = resolver.describe(&file)?;
         let decl = decode_declaration(described).map_err(|e| {
             CliError::new(format!(
                 "bad system declaration from {}: {e}",
@@ -160,7 +159,7 @@ impl SystemFile {
             dir,
             cli,
             decl,
-            conditions: conditions.to_vec(),
+            conditions: resolver.conditions().to_vec(),
         })
     }
 

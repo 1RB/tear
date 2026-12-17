@@ -5,7 +5,7 @@ use super::rust_host::CrateHost;
 use super::system_cmd::{data_dir, max_steps_flag, SystemFile, SystemMode, SystemOpts};
 use super::test_format as fmt;
 use super::test_targets::{self, Target};
-use super::ts_worker::TsFileWorker;
+use super::ts_worker::{MbtCliResolver, TsFileWorker};
 use crate::output::{
     badge_with_masked, shell_word, CliError, CliResult, GlobalFlags, Outcome, Verdict,
 };
@@ -722,10 +722,11 @@ fn select(tests: &[TestInfo], filters: &[String]) -> Vec<TestInfo> {
 
 fn plans_for(targets: &[Target], filters: &[String], opts: &Opts) -> CliResult<Vec<Plan>> {
     let mut plans = Vec::new();
+    let mut resolver = MbtCliResolver::new(&opts.conditions);
     for target in targets {
         match target {
             Target::TestFile(file) => {
-                let worker = Arc::new(TsFileWorker::start(file, &opts.conditions)?);
+                let worker = Arc::new(TsFileWorker::start(file, &mut resolver)?);
                 for test in select(worker.tests(), filters) {
                     plans.push(Plan {
                         id: test.id.clone(),
@@ -775,7 +776,7 @@ fn plans_for(targets: &[Target], filters: &[String], opts: &Opts) -> CliResult<V
                 }
             }
             Target::System(file) => {
-                let sys = SystemFile::load(file, &opts.conditions)?;
+                let sys = SystemFile::load(file, &mut resolver)?;
                 if filters.is_empty() || filters.iter().any(|f| f == sys.id()) {
                     plans.push(Plan {
                         id: sys.id().to_owned(),

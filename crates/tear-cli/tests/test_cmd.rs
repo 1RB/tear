@@ -46,6 +46,75 @@ fn run_tear_human_env(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Output
 
 const LABEL_TESTS: &[(&str, &str)] = &[("RUST_LABEL_TESTS", "1")];
 
+#[cfg(unix)]
+#[test]
+fn discovery_resolves_the_bun_cli_once_per_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = Project::new();
+    project.install("first/counter.tear.ts", fixtures::COUNTER);
+    project.install("first/pair.system.ts", fixtures::SYSTEM);
+    project.install("second/counter.tear.ts", fixtures::COUNTER);
+    project.install(
+        "second/node_modules/@anomaly/tear/package.json",
+        r#"{"name":"@anomaly/tear","exports":{"./mbt/cli":{"tear-discovery":"./alternate.ts"}}}"#,
+    );
+    project.install(
+        "second/node_modules/@anomaly/tear/alternate.ts",
+        r#"import { runCli } from "@tear/mbt/cli";
+runCli(process.argv.slice(2));"#,
+    );
+
+    let wrapper = project.install(
+        "bun-wrapper",
+        r#"#!/bin/sh
+if [ "$1" = "--conditions=tear-discovery" ]; then
+    case "$2" in
+        -e) printf '%s resolve\n' "${PWD##*/}" >> "$TEAR_TEST_BUN_LOG" ;;
+        *)  printf '%s %s %s\n' "${PWD##*/}" "$3" "${2##*/}" >> "$TEAR_TEST_BUN_LOG" ;;
+    esac
+fi
+exec "$TEAR_TEST_REAL_BUN" "$@"
+"#,
+    );
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = project.path().join("bun-launches");
+    // A missing id stops the command after all targets have been described.
+    let out = project.tear_env(
+        &[
+            "test",
+            "first/counter.tear.ts",
+            "first/pair.system.ts",
+            "second/counter.tear.ts",
+            "--conditions=tear-discovery",
+            "--test=missing",
+        ],
+        &[
+            ("TEAR_BUN", wrapper.to_str().unwrap()),
+            ("TEAR_TEST_BUN_LOG", log.to_str().unwrap()),
+            ("TEAR_TEST_REAL_BUN", &support::bun()),
+        ],
+    );
+    assert!(
+        said(&out).contains(r#"no test "missing" found"#),
+        "{}",
+        said(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "first resolve",
+            "first describe cli.ts",
+            "first describe cli.ts",
+            "second resolve",
+            "second describe alternate.ts",
+        ]
+    );
+}
+
 fn operator(rep: &Value) -> &str {
     rep["failure"]["origin"]["operator"].as_str().unwrap_or("")
 }
