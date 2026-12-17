@@ -271,8 +271,8 @@ where
                 }
             }
             if s_idx < self.best_tape.steps.len() {
-                let spans2 = self.best_tape.steps[s_idx].args_tape.spans.clone();
-                for (col, elems) in direct_collection_elems(&spans2) {
+                let groups = direct_collection_elems(&self.best_tape.steps[s_idx].args_tape.spans);
+                for (col, elems) in groups {
                     let mut changed = false;
                     for chunk in halving_chunks(elems.len()) {
                         let mut i_plus = elems.len() + 1 - chunk;
@@ -515,7 +515,7 @@ pub async fn search<T>(
 mod tests {
     use super::*;
     use crate::shrink::shrink_stateful;
-    use tear_pbt_core::Span;
+    use tear_pbt_core::{gen, shrink::ready, ChoiceSource, Span};
 
     #[test]
     fn step_chunks_add_two_only_where_halving_skips_it() {
@@ -539,6 +539,82 @@ mod tests {
                 "len {len}: sizes must stay descending: {chunks:?}"
             );
         }
+    }
+
+    #[test]
+    fn collection_deletion_uses_each_steps_replayed_spans() {
+        let inner = gen::vec(gen::u8_range(0..=9), 0..=2);
+        let generators = [gen::vec(inner.clone(), 1..=1), gen::vec(inner, 2..=2)];
+        let slot = ChoiceAtom::new(0, 1, 0);
+        let stop = ChoiceAtom::new(0, 2, 0);
+        let more = ChoiceAtom::new(1, 2, 0);
+        let five = ChoiceAtom::new(5, 10, 0);
+        let six = ChoiceAtom::new(6, 10, 0);
+        let replay = |step: usize, tape: PlainTape| {
+            let mut src = ChoiceSource::replaying(tape);
+            generators[step].draw_arg(&mut src).unwrap();
+            src.finish()
+        };
+        let initial = StatefulTape {
+            header: StatefulHeader {
+                ending_mode: EndingMode::StopDead,
+                fault_budget: 0,
+                swarm_mask: u64::MAX,
+            },
+            steps: [
+                vec![slot, more, five, more, six],
+                vec![slot, more, five, stop, slot, stop],
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(step, atoms)| StepFrame {
+                phase: StepPhase::Fuzz,
+                action_choice: slot,
+                args_tape: replay(step, PlainTape::new(atoms, Vec::new())),
+                sched_tape: Vec::new(),
+                streams: Vec::new(),
+            })
+            .collect(),
+        };
+        let origin = FailureOrigin::new("prop", "assert", "fail");
+        let mut tried = Vec::new();
+        let mut session = StatefulSession {
+            seen: HashSet::from([sig_of(&initial)]),
+            best_tape: initial,
+            best_value: (),
+            target_origin: &origin,
+            cfg: ShrinkConfig::default(),
+            run: async |candidate: &StatefulTape| {
+                candidate.validate().unwrap();
+                let mut effective_tape = candidate.clone();
+                tried.push([
+                    candidate.steps[0].args_tape.atoms.clone(),
+                    candidate.steps[1].args_tape.atoms.clone(),
+                ]);
+                for (i, step) in effective_tape.steps.iter_mut().enumerate() {
+                    step.args_tape = replay(i, std::mem::take(&mut step.args_tape));
+                }
+                CandidateOutcome::Failed {
+                    origin: origin.clone(),
+                    effective_tape,
+                    value: (),
+                }
+            },
+            trials: 0,
+            stalls: 0,
+            accepted_in_sweep: false,
+            secondary: BTreeMap::new(),
+        };
+        ready(session.pass_step_args_and_atoms());
+        assert_eq!(session.trials, 4);
+        assert_eq!(session.best_tape.steps[0].args_tape.atoms, [slot, stop]);
+        assert_eq!(
+            session.best_tape.steps[1].args_tape.atoms,
+            [slot, stop, slot, stop]
+        );
+        drop(session);
+        assert_eq!(tried[1][0], [stop]);
+        assert_eq!(tried[3][1], [slot, stop, stop]);
     }
 
     #[test]

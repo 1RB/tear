@@ -12,6 +12,9 @@ use crate::shrink::{
 };
 use crate::tape::{ChoiceAtom, PlainTape, SpanKind};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct PlainSession<'a, T, F> {
     pub best_tape: PlainTape,
     pub best_value: T,

@@ -6,6 +6,101 @@ use crate::tape::{ChoiceAtom, Span, SpanKind};
 ///
 /// Of two collections with the same atom range, the later one in pre-order is the inner one.
 pub fn direct_collection_elems(spans: &[Span]) -> Vec<(Span, Vec<Span>)> {
+    let Some(first) = spans
+        .iter()
+        .position(|span| span.kind == SpanKind::Collection)
+    else {
+        return Vec::new();
+    };
+    let col = spans[first];
+    if col.start <= col.end
+        && !spans[first + 1..]
+            .iter()
+            .any(|span| span.kind == SpanKind::Collection)
+    {
+        let elems: Vec<_> = spans
+            .iter()
+            .copied()
+            .filter(|s| s.kind == SpanKind::Elem && col.start <= s.start && s.end <= col.end)
+            .collect();
+        return if elems.is_empty() {
+            Vec::new()
+        } else {
+            vec![(col, elems)]
+        };
+    }
+
+    preorder_collection_elems(spans).unwrap_or_else(|| collection_elems_by_containment(spans))
+}
+
+type CollectionGroups = Vec<(Span, Vec<Span>)>;
+
+/// Linear on preorder spans with nonempty elements. Equal positive ranges form one run after
+/// ignoring wrappers and empty collections. The whole run belongs to its last Collection, even
+/// when an Elem precedes that Collection in the tape.
+fn preorder_collection_elems(spans: &[Span]) -> Option<CollectionGroups> {
+    let mut relevant = spans
+        .iter()
+        .copied()
+        .filter(|s| {
+            s.kind == SpanKind::Elem || (s.kind == SpanKind::Collection && s.start != s.end)
+        })
+        .peekable();
+    let mut groups = Vec::new();
+    // Each open range stores its end and the nearest collection's group index.
+    let mut open: Vec<(u32, Option<usize>)> = Vec::new();
+    let mut previous_start = 0;
+    while let Some(span) = relevant.next() {
+        if span.start >= span.end || span.start < previous_start {
+            return None;
+        }
+        previous_start = span.start;
+        while open.last().is_some_and(|&(end, _)| end <= span.start) {
+            open.pop();
+        }
+        let mut owner = None;
+        if let Some(&(end, parent)) = open.last() {
+            if span.end > end {
+                return None;
+            }
+            owner = parent;
+        }
+
+        let mut collection = span.kind == SpanKind::Collection;
+        let mut elem_count = usize::from(span.kind == SpanKind::Elem);
+        while let Some(equal) = relevant.next_if(|s| s.start == span.start && s.end == span.end) {
+            collection |= equal.kind == SpanKind::Collection;
+            elem_count += usize::from(equal.kind == SpanKind::Elem);
+        }
+        if collection {
+            owner = Some(groups.len());
+            groups.push((
+                Span {
+                    kind: SpanKind::Collection,
+                    ..span
+                },
+                Vec::new(),
+            ));
+        }
+        if let Some(index) = owner {
+            let elems = &mut groups[index].1;
+            elems.resize(
+                elems.len() + elem_count,
+                Span {
+                    kind: SpanKind::Elem,
+                    ..span
+                },
+            );
+        }
+        open.push((span.end, owner));
+    }
+    groups.retain(|(_, elems)| !elems.is_empty());
+    Some(groups)
+}
+
+/// Empty elements can belong to collections on both sides of their boundary. Callers can also
+/// provide non-preorder spans through the public helper, so keep the range rule in those cases.
+fn collection_elems_by_containment(spans: &[Span]) -> CollectionGroups {
     let cols: Vec<(usize, Span)> = spans
         .iter()
         .copied()
@@ -168,6 +263,33 @@ async fn ray_bsearch(slot: &mut impl AtomSlot) {
             hi = c_after.value.abs_diff(c_after.shrink_toward);
         } else {
             lo = mid + 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gen::{i64_range, unique_vec, vec};
+    use crate::{ChoiceSource, SplitMix64};
+
+    #[test]
+    fn collection_groups_match_containment_after_explore_and_replay() {
+        let generator = vec(unique_vec(i64_range(0..=5), 0..=5), 3..=12);
+        for seed in 0..64 {
+            let mut source = ChoiceSource::exploring(SplitMix64::new(seed), true);
+            let value = generator.draw_arg(&mut source).unwrap();
+            let tape = source.finish();
+            let mut replay = ChoiceSource::replaying(tape.clone());
+            assert_eq!(generator.draw_arg(&mut replay).unwrap(), value);
+            for tape in [tape, replay.finish()] {
+                // Ordinary generator tapes must not need the containment fallback.
+                assert_eq!(
+                    preorder_collection_elems(&tape.spans),
+                    Some(collection_elems_by_containment(&tape.spans)),
+                    "seed {seed}"
+                );
+            }
         }
     }
 }
