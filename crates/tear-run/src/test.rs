@@ -505,7 +505,7 @@ impl<L: HostLink> SingleTest<L> {
         // The describe before open counts requests too: start both runs at 1.
         self.host.reset_request_ids();
         let (first, first_wire) =
-            capture_wire_hashes(|| replay_guided(&mut self.host, token, &guided));
+            capture_wire_hashes(twice, || replay_guided(&mut self.host, token, &guided));
         let first = first?;
         if !twice {
             return Ok(ReplayReport {
@@ -517,7 +517,7 @@ impl<L: HostLink> SingleTest<L> {
         }
         self.host.reset_request_ids();
         let (second, second_wire) =
-            capture_wire_hashes(|| replay_guided(&mut self.host, token, &guided));
+            capture_wire_hashes(true, || replay_guided(&mut self.host, token, &guided));
         let second = second?;
         let divergence = replay_divergence(&first, &second, &first_wire, &second_wire);
         let identical = if divergence.is_some() {
@@ -1080,8 +1080,112 @@ impl SystemTest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_link::WIRE_REPLY_HASH_CALLS;
     use tear_mbt_core::guided::GuidedStep;
     use tear_mbt_core::tape_walk::TraceStep;
+    use tear_protocol::{decode_request, encode_reply, Limits, ReplyOutcome, Request};
+
+    #[derive(Default)]
+    struct ReplayLink {
+        reply: Vec<u8>,
+        replies: usize,
+        opens: usize,
+        act_whitespace: bool,
+    }
+
+    impl HostLink for ReplayLink {
+        fn start(&mut self, _: u64, _: Option<&str>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn send(&mut self, frame: &[u8]) -> Result<(), String> {
+            let (id, request) = decode_request(frame, Limits::default()).unwrap();
+            let mut reply = tear_protocol::Reply::quiet(id);
+            let result = match &request {
+                Request::Describe => Some(json!({"tests": [{"id": "wire", "hosts": ["app"]}]})),
+                Request::Open { .. } => {
+                    self.opens += 1;
+                    None
+                }
+                Request::Choices { .. } => {
+                    Some(json!({"choices": [{"weight": 1, "action": "go"}]}))
+                }
+                Request::Act { .. } => Some(json!(1)),
+                _ => None,
+            };
+            if let Some(result) = result {
+                reply.outcome =
+                    ReplyOutcome::Result(serde_json::value::to_raw_value(&result).unwrap());
+            }
+            self.reply = encode_reply(&reply).unwrap();
+            if self.opens.is_multiple_of(2) && matches!(request, Request::Act { .. }) {
+                if self.act_whitespace {
+                    // Leading whitespace is valid and ignored by the decoder.
+                    self.reply.insert(0, b' ');
+                } else {
+                    self.reply.extend_from_slice(b" \r\n");
+                }
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self, _: Duration) -> Result<Vec<u8>, String> {
+            self.replies += 1;
+            Ok(std::mem::take(&mut self.reply))
+        }
+    }
+
+    #[test]
+    fn only_twice_replay_hashes_replies_even_inside_another_capture() {
+        let mut test = SingleTest::<ReplayLink>::new(LinkHost::new(ReplayLink::default()));
+        let cfg = BatchConfig {
+            runs: 1,
+            max_steps: 1,
+            ..BatchConfig::default()
+        };
+        WIRE_REPLY_HASH_CALLS.set(0);
+        let run = test.run(&cfg);
+        assert!(run.is_ok());
+        assert_eq!(run.total_steps, 1);
+        assert_eq!(WIRE_REPLY_HASH_CALLS.get(), 0, "batch hashed replies");
+        let token = run.last_replay_token.unwrap();
+
+        let (plain, outer) =
+            capture_wire_hashes(true, || test.replay(&cfg, &token, false).unwrap());
+        assert_eq!(plain.identical, None);
+        assert!(
+            outer.is_empty(),
+            "plain replay leaked into its parent capture"
+        );
+        assert_eq!(
+            WIRE_REPLY_HASH_CALLS.get(),
+            0,
+            "plain replay hashed replies"
+        );
+
+        let before = test.host().link().replies;
+        let twice = test.replay(&cfg, &token, true).unwrap();
+        assert_eq!(
+            twice.identical,
+            Some(true),
+            "trailing whitespace is ignored"
+        );
+        assert_eq!(
+            WIRE_REPLY_HASH_CALLS.get(),
+            test.host().link().replies - before
+        );
+
+        test.host_mut().link_mut().act_whitespace = true;
+        let twice = test.replay(&cfg, &token, true).unwrap();
+        assert_eq!(twice.identical, Some(false));
+        let divergence = twice.divergence.unwrap();
+        assert_eq!(divergence.field, "replyFrame");
+
+        let hashes = WIRE_REPLY_HASH_CALLS.get();
+        test.replay(&cfg, &token, false).unwrap();
+        assert!(test.run(&cfg).is_ok());
+        assert_eq!(WIRE_REPLY_HASH_CALLS.get(), hashes, "capture was left on");
+    }
 
     fn report() -> GuidedReport {
         GuidedReport {
