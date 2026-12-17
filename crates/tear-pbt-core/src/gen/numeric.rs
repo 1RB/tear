@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::marker::PhantomData;
 use std::ops::Neg;
 
+use crate::prng::SplitMix64;
 use crate::source::ChoiceSource;
 use crate::tape::{DrawAbort, SpanKind};
 
@@ -50,6 +51,9 @@ const WIDE_U128_EDGES: [u128; 8] = [
     u128::MAX,
 ];
 
+// Origin, bounds and neighbors, plus the largest built-in constant list (wide signed).
+const INLINE_INT_EDGES: usize = 5 + INT_EDGE_CONSTANTS.len() + WIDE_I128_EDGES.len();
+
 /// Draws a boolean with probability p of true (§4.2).
 pub fn draw_bool(src: &mut ChoiceSource, p: f64) -> Result<bool, DrawAbort> {
     if p <= 0.0 {
@@ -85,15 +89,18 @@ pub fn draw_int_i128(
     );
     let orig = checked_origin_i128(min_val, max_val, origin);
     let z = (orig - min_val) as u64;
-    let cands = i128_edge_candidates(
-        min_val,
-        max_val,
-        orig,
-        custom_edges.unwrap_or(&INT_EDGE_CONSTANTS),
-        &[],
-    );
-    let edges: Vec<u64> = cands.iter().map(|c| (c - min_val) as u64).collect();
-    let offset = draw_narrow_offset(src, narrow_width(span), z, &edges)?;
+    let offset = draw_narrow_offset(src, narrow_width(span), z, |rng| {
+        let extra = custom_edges.unwrap_or(&INT_EDGE_CONSTANTS);
+        let chosen = pick_integer_edge(
+            rng,
+            min_val,
+            max_val,
+            orig,
+            [orig.checked_add(1), orig.checked_sub(1)],
+            extra.iter().copied(),
+        );
+        (chosen - min_val) as u64
+    })?;
     Ok(min_val + i128::from(offset))
 }
 
@@ -111,19 +118,18 @@ pub fn draw_int_i128_range(
         return draw_int_i128(src, min_val, max_val, origin, None);
     }
     let orig = checked_origin_i128(min_val, max_val, origin);
-    let cands = i128_edge_candidates(
-        min_val,
-        max_val,
-        orig,
-        &INT_EDGE_CONSTANTS,
-        &WIDE_I128_EDGES,
-    );
-    let edges: Vec<u128> = cands
-        .iter()
-        .map(|c| (*c as u128).wrapping_sub(min_val as u128))
-        .collect();
     let z = (orig as u128).wrapping_sub(min_val as u128);
-    let offset = draw_wide_offset(src, span, z, &edges)?;
+    let offset = draw_wide_offset(src, span, z, |rng| {
+        let chosen = pick_integer_edge(
+            rng,
+            min_val,
+            max_val,
+            orig,
+            [orig.checked_add(1), orig.checked_sub(1)],
+            INT_EDGE_CONSTANTS.iter().chain(&WIDE_I128_EDGES).copied(),
+        );
+        (chosen as u128).wrapping_sub(min_val as u128)
+    })?;
     Ok(min_val.wrapping_add(offset as i128))
 }
 
@@ -143,14 +149,24 @@ pub fn draw_int_u128_range(
         "integer origin outside [min_val, max_val]"
     );
     let origin_offset = orig - min_val;
-    let cands = u128_edge_candidates(min_val, max_val, orig, &WIDE_U128_EDGES);
+    let pick_edge = |rng: &mut SplitMix64| {
+        let chosen = pick_integer_edge(
+            rng,
+            min_val,
+            max_val,
+            orig,
+            [orig.checked_add(1), orig.checked_sub(1)],
+            WIDE_U128_EDGES.iter().copied(),
+        );
+        chosen - min_val
+    };
     if span <= u128::from(u64::MAX) {
-        let edges: Vec<u64> = cands.iter().map(|c| (c - min_val) as u64).collect();
-        let offset = draw_narrow_offset(src, narrow_width(span), origin_offset as u64, &edges)?;
+        let offset = draw_narrow_offset(src, narrow_width(span), origin_offset as u64, |rng| {
+            pick_edge(rng) as u64
+        })?;
         return Ok(min_val + u128::from(offset));
     }
-    let edges: Vec<u128> = cands.iter().map(|c| c - min_val).collect();
-    let offset = draw_wide_offset(src, span, origin_offset, &edges)?;
+    let offset = draw_wide_offset(src, span, origin_offset, pick_edge)?;
     Ok(min_val + offset)
 }
 
@@ -188,70 +204,57 @@ fn narrow_width(span: u128) -> u64 {
     }
 }
 
-fn i128_edge_candidates(
-    min_val: i128,
-    max_val: i128,
-    orig: i128,
-    extra: &[i128],
-    wide: &[i128],
-) -> Vec<i128> {
-    let mut out = Vec::with_capacity(5 + extra.len() + wide.len());
-    for c in [
-        Some(orig),
-        Some(min_val),
-        Some(max_val),
-        orig.checked_add(1),
-        orig.checked_sub(1),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(extra.iter().copied())
-    .chain(wide.iter().copied())
-    {
-        if min_val <= c && c <= max_val && !out.contains(&c) {
-            out.push(c);
+/// Picks from the first occurrence of each in-range candidate (§4.3).
+fn pick_integer_edge<T: Copy + Ord>(
+    rng: &mut SplitMix64,
+    min: T,
+    max: T,
+    origin: T,
+    [successor, predecessor]: [Option<T>; 2],
+    extra: impl Iterator<Item = T>,
+) -> T {
+    let mut candidates = [Some(origin), Some(min), Some(max), successor, predecessor]
+        .into_iter()
+        .flatten()
+        .chain(extra)
+        .filter(|&candidate| min <= candidate && candidate <= max);
+    let mut edges = [origin; INLINE_INT_EDGES];
+    let mut len = 0;
+    for candidate in candidates.by_ref() {
+        if edges[..len].contains(&candidate) {
+            continue;
         }
-    }
-    out
-}
-
-fn u128_edge_candidates(min_val: u128, max_val: u128, orig: u128, extra: &[u128]) -> Vec<u128> {
-    let mut out = Vec::with_capacity(5 + extra.len());
-    for c in [
-        Some(orig),
-        Some(min_val),
-        Some(max_val),
-        orig.checked_add(1),
-        orig.checked_sub(1),
-    ]
-    .into_iter()
-    .flatten()
-    .chain(extra.iter().copied())
-    {
-        if min_val <= c && c <= max_val && !out.contains(&c) {
-            out.push(c);
+        if len == edges.len() {
+            // Only a custom edge slice can overflow. Keep the full prefix in order.
+            let mut overflow = Vec::with_capacity(len + 1);
+            overflow.extend_from_slice(&edges);
+            overflow.push(candidate);
+            for candidate in candidates {
+                if !overflow.contains(&candidate) {
+                    overflow.push(candidate);
+                }
+            }
+            return overflow[rng.below(overflow.len() as u64) as usize];
         }
+        edges[len] = candidate;
+        len += 1;
     }
-    out
+    // The validated origin is always in range, even if the custom slice is empty.
+    edges[rng.below(len as u64) as usize]
 }
 
 fn draw_narrow_offset(
     src: &mut ChoiceSource,
     width: u64,
     z: u64,
-    edges: &[u64],
+    pick_edge: impl FnOnce(&mut SplitMix64) -> u64,
 ) -> Result<u64, DrawAbort> {
     if width == 1 {
         src.draw_atom(1, 0)?;
         return Ok(0);
     }
-    if !edges.is_empty()
-        && src.is_exploring()
-        && src.bias_enabled()
-        && src.rng_mut().unwrap().below(8) == 0
-    {
-        let pick = src.rng_mut().unwrap().below(edges.len() as u64) as usize;
-        let chosen = edges[pick];
+    if src.is_exploring() && src.bias_enabled() && src.rng_mut().unwrap().below(8) == 0 {
+        let chosen = pick_edge(src.rng_mut().unwrap());
         src.record_explored_atom(chosen, width, z)?;
         return Ok(chosen);
     }
@@ -293,7 +296,7 @@ fn draw_wide_offset(
     src: &mut ChoiceSource,
     span: u128,
     origin_offset: u128,
-    edges: &[u128],
+    pick_edge: impl FnOnce(&mut SplitMix64) -> u128,
 ) -> Result<u128, DrawAbort> {
     assert!(
         span > u128::from(u64::MAX),
@@ -304,7 +307,7 @@ fn draw_wide_offset(
         "integer origin outside [min_val, max_val]"
     );
     let sp = src.begin_span(SpanKind::Custom);
-    let res = draw_wide_offset_inner(src, span, origin_offset, edges);
+    let res = draw_wide_offset_inner(src, span, origin_offset, pick_edge);
     src.end_span(sp);
     res
 }
@@ -313,19 +316,14 @@ fn draw_wide_offset_inner(
     src: &mut ChoiceSource,
     span: u128,
     origin_offset: u128,
-    edges: &[u128],
+    pick_edge: impl FnOnce(&mut SplitMix64) -> u128,
 ) -> Result<u128, DrawAbort> {
     let hi_max = (span >> 64) as u64;
     let lo_max = span as u64;
     let hi_z = (origin_offset >> 64) as u64;
     let lo_z = origin_offset as u64;
-    if !edges.is_empty()
-        && src.is_exploring()
-        && src.bias_enabled()
-        && src.rng_mut().unwrap().below(8) == 0
-    {
-        let pick = src.rng_mut().unwrap().below(edges.len() as u64) as usize;
-        let chosen = edges[pick];
+    if src.is_exploring() && src.bias_enabled() && src.rng_mut().unwrap().below(8) == 0 {
+        let chosen = pick_edge(src.rng_mut().unwrap());
         record_wide_atoms(src, hi_max, lo_max, chosen, hi_z, lo_z)?;
         return Ok(chosen);
     }
