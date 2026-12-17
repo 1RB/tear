@@ -476,17 +476,6 @@ impl<'a> Trial<'a> {
                 timer_firings = timer_firings.saturating_add(1);
                 self.fabric.note_timers(&node);
             }
-            let data = match &msg {
-                Some(m) => json!({
-                    "seq": m.seq, "conn": m.conn, "from": m.from, "to": m.to,
-                    "kind": m.kind.name(), "payloads": m.kind.json_payloads(),
-                }),
-                None => json!({ "seq": item.seq(), "kind": "timers", "to": node, "payloads": [] }),
-            };
-            if self.capture_trace {
-                self.fabric.note_op("delivery", data.clone());
-            }
-            let _ = data;
             self.touched.insert(node.clone());
             let host = self.fabric.host_of(&node).unwrap_or_default().to_owned();
             let schedules = self.node_schedules(&node);
