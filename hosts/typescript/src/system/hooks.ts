@@ -4523,7 +4523,7 @@ export function attachRealm(realmGlobal: Record<string, unknown>): () => void {
       set(realmCrypto, "getRandomValues", function getRandomValues<T extends ArrayBufferView | null>(array: T): T {
         const c = h();
         if (c === null) return rawRealmGrv(array) as T;
-        return globalThis.crypto.getRandomValues(array as ArrayBufferView) as T;
+        return globalThis.crypto.getRandomValues(array as Parameters<Crypto["getRandomValues"]>[0]) as T;
       });
     }
     if (typeof realmCrypto["randomUUID"] === "function") {

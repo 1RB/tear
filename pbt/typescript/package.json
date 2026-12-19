@@ -47,7 +47,7 @@
     "test:vitest": "vitest run --config smoke/vitest.config.ts",
     "test:jest": "NODE_OPTIONS=--experimental-vm-modules jest --config smoke/jest.config.mjs",
     "test:node": "node --test --experimental-transform-types smoke/node.smoke.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "../../node_modules/.bin/tsc --noEmit",
     "conformance": "bun src/conformance-runner.ts",
     "build:wasm": "bun scripts/build-wasm.ts"
   },
