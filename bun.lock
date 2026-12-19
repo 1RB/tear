@@ -65,7 +65,7 @@
       "name": "tear-example-fiber-race-host",
       "dependencies": {
         "@anomaly/tear": "workspace:*",
-        "effect": "4.1.0",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@types/bun": "1.5.0",
@@ -154,7 +154,7 @@
       "dependencies": {
         "@anomaly/tear": "workspace:*",
         "@anomaly/tear-cloudflare": "workspace:*",
-        "effect": "4.1.0",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@types/bun": "1.5.0",
@@ -183,7 +183,7 @@
       "name": "tear-example-two-host-race-effect",
       "dependencies": {
         "@anomaly/tear": "workspace:*",
-        "effect": "4.1.0",
+        "effect": "4.2.1",
       },
       "devDependencies": {
         "@types/bun": "1.5.0",
@@ -220,7 +220,7 @@
       "devDependencies": {
         "@tear/host": "workspace:*",
         "@types/bun": "1.5.0",
-        "effect": "4.1.0",
+        "effect": "4.2.1",
         "typescript": "7.1.2",
       },
       "peerDependencies": {
@@ -235,7 +235,7 @@
         "@tear/mbt": "workspace:*",
         "@types/bun": "1.5.0",
         "drizzle-orm": "0.45.4",
-        "effect": "4.1.0",
+        "effect": "4.2.1",
         "mysql2": "3.27.0",
         "typescript": "7.1.2",
       },
@@ -854,7 +854,7 @@
 
     "eastasianwidth": ["eastasianwidth@0.2.0", "", {}, "sha512-I88TYZWc9XiYHRQ4/3c5rjjfgkjhLyW2luGIheGERbNQ6OY7yTybanSpDXZa8y7VUP9YmDcYa+eyq4ca7iLqWA=="],
 
-    "effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
+    "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
     "electron-to-chromium": ["electron-to-chromium@1.5.489", "", {}, "sha512-1cF87WItryk9lj5wg5SLsNegUihdkcHuOfrANPpO02y/d2krm1Oc3GjA9KBwlT5o145FTa1bbjdLc7pZnvtnYQ=="],
 
