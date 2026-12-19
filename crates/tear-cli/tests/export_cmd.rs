@@ -579,6 +579,157 @@ fn pin_refuses_a_boundary_choices_failure_and_leaves_the_pins_file_unchanged() {
 }
 
 #[test]
+fn pin_rejects_an_existing_directory_out_path_before_writing_the_manifest() {
+    let project = Project::new();
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    let token = capture_token(&project, &["--plant-bug", "--runs", "20"]);
+    project.write(
+        "tear.pins.json",
+        "{\"version\":1,\"runner\":\"vitest\",\"outDir\":\"regressions\",\"pins\":[]}\n",
+    );
+    let pins_path = project.path().join("tear.pins.json");
+    let before = std::fs::read(&pins_path).unwrap();
+    let report_dir = project.path().join("report-dir");
+    std::fs::create_dir(&report_dir).unwrap();
+
+    let out = project.tear_human(&[
+        "pin",
+        "counter.tear.ts",
+        &token,
+        "--plant-bug",
+        "--id",
+        "p1",
+        "--pins",
+        "tear.pins.json",
+        "--json",
+        "--out",
+        report_dir.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    assert_eq!(
+        std::fs::read(&pins_path).unwrap(),
+        before,
+        "the pins file changed when --out named a directory"
+    );
+    assert!(
+        std::fs::read_dir(&report_dir).unwrap().next().is_none(),
+        "the report directory gained entries"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pin_writes_a_device_out_target_without_replacing_the_node() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let project = Project::new();
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    let token = capture_token(&project, &["--plant-bug", "--runs", "20"]);
+    project.write(
+        "tear.pins.json",
+        "{\"version\":1,\"runner\":\"vitest\",\"outDir\":\"regressions\",\"pins\":[]}\n",
+    );
+    let pins_path = project.path().join("tear.pins.json");
+    let before = std::fs::metadata("/dev/null").unwrap();
+    assert!(before.file_type().is_char_device());
+
+    let out = project.tear_human(&[
+        "pin",
+        "counter.tear.ts",
+        &token,
+        "--plant-bug",
+        "--id",
+        "p1",
+        "--pins",
+        "tear.pins.json",
+        "--json",
+        "--out",
+        "/dev/null",
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    let manifest: Value = serde_json::from_slice(&std::fs::read(&pins_path).unwrap()).unwrap();
+    assert_eq!(manifest["pins"][0]["id"], "p1", "{manifest}");
+    let after = std::fs::metadata("/dev/null").unwrap();
+    assert!(after.file_type().is_char_device());
+    assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+}
+
+#[cfg(unix)]
+#[test]
+fn pin_reports_a_socket_out_write_failure_without_replacing_the_node() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let project = Project::new();
+    project.install("counter.tear.ts", fixtures::COUNTER);
+    let token = capture_token(&project, &["--plant-bug", "--runs", "20"]);
+    project.write(
+        "tear.pins.json",
+        "{\"version\":1,\"runner\":\"vitest\",\"outDir\":\"regressions\",\"pins\":[]}\n",
+    );
+    let pins_path = project.path().join("tear.pins.json");
+    let before = std::fs::read(&pins_path).unwrap();
+    let report_socket = project.path().join("report.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&report_socket).unwrap();
+    let socket_before = std::fs::symlink_metadata(&report_socket).unwrap();
+    assert!(socket_before.file_type().is_socket());
+
+    let out = project.tear_human(&[
+        "pin",
+        "counter.tear.ts",
+        &token,
+        "--plant-bug",
+        "--id",
+        "p1",
+        "--pins",
+        "tear.pins.json",
+        "--json",
+        "--out",
+        report_socket.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(3), "{}", said(&out));
+    let text = said(&out);
+    assert!(text.contains("failed writing"), "{text}");
+    assert!(
+        !text.contains("destination is not a regular file"),
+        "{text}"
+    );
+    assert_ne!(
+        std::fs::read(&pins_path).unwrap(),
+        before,
+        "the pin command should run before the final direct write fails"
+    );
+    let socket_after = std::fs::symlink_metadata(&report_socket).unwrap();
+    assert!(socket_after.file_type().is_socket());
+    assert_eq!(
+        (socket_after.dev(), socket_after.ino()),
+        (socket_before.dev(), socket_before.ino()),
+        "the socket --out target was replaced"
+    );
+}
+
+#[test]
+fn pin_list_writes_a_nested_out_path_and_overwrites_an_existing_file() {
+    let project = Project::new();
+    let out_file = project.path().join("reports/nested/pins.json");
+    let first = json(
+        &project.tear(&["pin", "list", "--out", out_file.to_str().unwrap()]),
+        0,
+    );
+    let written: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+    assert_eq!(written, first, "the file holds the report");
+    assert!(out_file.parent().unwrap().is_dir());
+
+    std::fs::write(&out_file, b"old contents").unwrap();
+    let second = json(
+        &project.tear(&["pin", "list", "--out", out_file.to_str().unwrap()]),
+        0,
+    );
+    let rewritten: Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+    assert_eq!(rewritten, second, "the overwritten file holds the report");
+}
+
+#[test]
 fn pins_export_refuses_a_boundary_choices_pin_and_writes_no_file() {
     let project = Project::new();
     let token = choices_boundary_token(&project);
