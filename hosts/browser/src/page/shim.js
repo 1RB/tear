@@ -1462,13 +1462,97 @@
 
   // Drift-gated passive timer observer: Blink VirtualTime drives timers natively; if Blink's
   // post-navigation +10ms jump or pulsePinned fires a callback before tear's allowedMs ceiling
-  // (or while inAct is true), hold it and flush in exact (due, seq) order once allowedMs >= due.
+  // (or while inAct is true), hold it. Once due, new callbacks must also wait behind
+  // older held timers, including those in other realms that share the same root.
   const pendingTimers = new Map(), pendingTimerSeqs = new Map(), heldTimers = new Map(), pendingRafs = new Map();
   const origSetTimeout = W.setTimeout.bind(W), origClearTimeout = W.clearTimeout.bind(W);
   const origSetInterval = W.setInterval.bind(W), origClearInterval = W.clearInterval.bind(W);
   const origRAF = W.requestAnimationFrame.bind(W), origCAF = W.cancelAnimationFrame.bind(W);
   const clampDelay = (d) => { const n = Number(d); return !Number.isFinite(n) || n <= 0 || n > 2147483647 ? 0 : Math.floor(n); };
   let macRafSeq = 1, timerSeq = 1, hasObservers = false;
+  const ownTimerOrder = { nextSeq: 1, heldRealms: new Set() };
+  const timerRoots = topRoot === topWin ? [topWin] : [topRoot, topWin];
+  const timerRealm = {
+    heldTimers, release: releaseHeld, live: timerRealmIsLive, navigating: timerNavigationPending,
+    canBatch: () => isDetWorker || timerNavigation?.currentEntry != null,
+  };
+  let heldOrder = null;
+  const timerNavigation = W.navigation;
+  let departingNavigation = null;
+  timerNavigation?.addEventListener("navigate", (event) => {
+    if (event.isTrusted && !event.destination.sameDocument && event.downloadRequest === null) departingNavigation = event;
+  });
+  const endTimerNavigation = (event) => { if (event.isTrusted) departingNavigation = null; };
+  timerNavigation?.addEventListener("navigateerror", endTimerNavigation);
+  timerNavigation?.addEventListener("navigatesuccess", endTimerNavigation);
+  function timerNavigationPending() {
+    if (departingNavigation !== null && !departingNavigation.defaultPrevented &&
+        !departingNavigation.signal.aborted && timerNavigation.transition === null) return true;
+    // Same-origin frames and worker iframes leave with their ancestors.
+    try { return W.parent !== W && W.parent.__tear?.timerNavigationPending() === true; } catch { return false; }
+  }
+  function cancelTimerNavigation(url) {
+    // Chromium can abort a request (for example on HTTP 204) without sending
+    // navigateerror to the old document. Let its held timers run again.
+    if (departingNavigation === null) return;
+    const destination = new RealURL(departingNavigation.destination.url);
+    const request = new RealURL(url);
+    destination.hash = request.hash = "";
+    if (destination.href === request.href) departingNavigation = null;
+  }
+  function timerRealmIsLive() {
+    // A popup can reuse its initial about:blank realm for the first document.
+    try { return !W.closed && leaving !== W.document && W.__tear?.flushHeld === flushHeld; } catch { return false; }
+  }
+  function timerOrder() {
+    // A popup can outlive its opener's document. Look up the current order and
+    // move any held timers with it before the host gives Blink more time.
+    let order = ownTimerOrder;
+    for (const root of timerRoots) {
+      try {
+        const shared = !root.closed && root.__tear?.ownTimerOrder;
+        if (shared) { order = shared; break; }
+      } catch {}
+    }
+    order.nextSeq = Math.max(order.nextSeq, timerSeq);
+    if (heldTimers.size > 0 && heldOrder !== order) {
+      heldOrder?.heldRealms.delete(timerRealm);
+      order.heldRealms.add(timerRealm);
+      heldOrder = order;
+    }
+    return order;
+  }
+  function nextTimerSeq() {
+    const order = timerOrder(), seq = order.nextSeq++;
+    timerSeq = order.nextSeq;
+    return seq;
+  }
+  const precedes = (a, b) => a.due < b.due || (a.due === b.due && a.seq < b.seq);
+  function oldestHeldTimer(excludedRealm) {
+    const { heldRealms } = timerOrder();
+    let oldest = null;
+    for (const realm of heldRealms) {
+      if (realm === excludedRealm) continue;
+      if (!realm.live()) { heldRealms.delete(realm); continue; }
+      for (const timer of realm.heldTimers.values()) {
+        if (oldest === null || precedes(timer, oldest)) oldest = timer;
+      }
+    }
+    return oldest;
+  }
+  function holdTimer(timer) {
+    heldTimers.set(timer.id, { ...timer, realm: timerRealm });
+    if (heldTimers.size === 1) timerOrder();
+  }
+  function unholdTimer(id) {
+    if (heldTimers.delete(id) && heldTimers.size === 0) {
+      heldOrder.heldRealms.delete(timerRealm);
+      heldOrder = null;
+    }
+  }
+  function forgetTimer(id) {
+    pendingTimers.delete(id); pendingTimerSeqs.delete(id); unholdTimer(id);
+  }
   const macRafQ = new Map(), macObservers = [];
   const advanceUnpinFloor = (dueMs) => {
     if (isDetWorker && topWin !== W && topWin.__tear && typeof topWin.__tear.advanceUnpinFloor === "function") {
@@ -1488,14 +1572,19 @@
     else syncAllSvgs(Number(cbPinNs - T0_NS) / 1e9);
     try { return fn(...a); } finally { captureNewAnims(Number(cbPinNs - T0_NS) / 1e6); cbPinNs = prev; }
   };
-  const shouldHold = (due) => { const c = getCeiling(); return c.inAct || due > c.allowedMs; };
+  function shouldHold(due, seq) {
+    const { allowedMs, inAct } = getCeiling();
+    if (inAct || due > allowedMs || timerNavigationPending()) return true;
+    const oldest = oldestHeldTimer();
+    return oldest !== null && precedes(oldest, { due, seq });
+  }
   W.setTimeout = function setTimeout(fn, delay, ...args) {
-    activity += 1; const ms = clampDelay(delay), due = curMs() + ms, seq = timerSeq++;
+    activity += 1; const ms = clampDelay(delay), due = curMs() + ms, seq = nextTimerSeq();
     const invoke = typeof fn === "function" ? fn : () => (0, eval)(String(fn));
     const wrapped = () => {
       if (!pendingTimers.has(id)) return;
-      if (shouldHold(due)) { heldTimers.set(id, { id, due, seq, fn: invoke, args, period: 0 }); return; }
-      pendingTimers.delete(id); pendingTimerSeqs.delete(id); heldTimers.delete(id); activity += 1;
+      if (shouldHold(due, seq)) { holdTimer({ id, due, seq, fn: invoke, args, period: 0 }); return; }
+      forgetTimer(id); activity += 1;
       runAt(due, invoke, args);
     };
     const id = origSetTimeout(wrapped, ms);
@@ -1503,15 +1592,18 @@
     if (isDetWorker && typeof topRoot.__tearActiveYieldBoot === "function") topRoot.__tearActiveYieldBoot();
     return id;
   };
-  W.clearTimeout = function clearTimeout(id) { pendingTimers.delete(id); pendingTimerSeqs.delete(id); heldTimers.delete(id); return origClearTimeout(id); };
+  W.clearTimeout = function clearTimeout(id) { forgetTimer(id); return origClearTimeout(id); };
   W.setInterval = function setInterval(fn, delay, ...args) {
-    activity += 1; const ms = Math.max(1, clampDelay(delay)), seq = timerSeq++;
+    activity += 1; const ms = Math.max(1, clampDelay(delay)), seq = nextTimerSeq();
     const invoke = typeof fn === "function" ? fn : () => (0, eval)(String(fn));
     const wrapped = () => {
       const due = pendingTimers.get(id);
       if (due === undefined) return;
-      if (shouldHold(due)) { if (!heldTimers.has(id)) heldTimers.set(id, { id, due, seq, fn: invoke, args, period: ms }); return; }
-      heldTimers.delete(id);
+      if (shouldHold(due, seq)) {
+        if (!heldTimers.has(id)) holdTimer({ id, due, seq, fn: invoke, args, period: ms });
+        return;
+      }
+      unholdTimer(id);
       pendingTimers.set(id, due + ms);
       activity += 1;
       runAt(due, invoke, args);
@@ -1521,7 +1613,7 @@
     if (isDetWorker && typeof topRoot.__tearActiveYieldBoot === "function") topRoot.__tearActiveYieldBoot();
     return id;
   };
-  W.clearInterval = function clearInterval(id) { pendingTimers.delete(id); pendingTimerSeqs.delete(id); heldTimers.delete(id); return origClearInterval(id); };
+  W.clearInterval = function clearInterval(id) { forgetTimer(id); return origClearInterval(id); };
   if (W.requestIdleCallback) {
     const idleTimers = new Map();
     let idleSeq = 1;
@@ -1541,23 +1633,70 @@
   }
   function flushHeld(targetMs) {
     allowedMs = targetMs; inAct = false;
-    for (let guard = 0; guard < 1024; guard++) {
-      let best = null;
-      for (const h of heldTimers.values()) {
-        if (h.due <= targetMs && (best === null || h.due < best.due || (h.due === best.due && h.seq < best.seq))) best = h;
+    const timer = readyHeldTimer(targetMs);
+    if (timer === null) return false;
+    const { realm, due } = timer;
+    // The Navigation API can be disabled, such as in an opaque-origin frame.
+    if (realm.canBatch()) {
+      const other = oldestHeldTimer(realm);
+      let count = 0;
+      for (const held of realm.heldTimers.values()) {
+        if (held.due === due && (other === null || precedes(held, other))) count += 1;
       }
-      if (best === null) break;
-      heldTimers.delete(best.id);
-      if (!pendingTimers.has(best.id)) continue;
-      if (best.period > 0) {
-        const nextDue = best.due + best.period;
-        pendingTimers.set(best.id, nextDue);
-        if (nextDue <= targetMs) heldTimers.set(best.id, { ...best, due: nextDue });
-      } else {
-        pendingTimers.delete(best.id); pendingTimerSeqs.delete(best.id);
+      if (count > 1) return flushHeldBatch(realm, due, count, targetMs);
+    }
+    realm.release(timer, targetMs);
+    return readyHeldTimer(targetMs) !== null;
+  }
+
+  function readyHeldTimer(targetMs) {
+    const timer = oldestHeldTimer();
+    return timer !== null && timer.due <= targetMs && !timer.realm.navigating() ? timer : null;
+  }
+
+  const RealFileReader = W.FileReader;
+  const TimerBatchPromise = W.Promise;
+  const addReaderListener = RealFileReader.prototype.addEventListener;
+  const readTimerBatch = RealFileReader.prototype.readAsArrayBuffer;
+  const stopTimerBatch = W.Event.prototype.stopImmediatePropagation;
+  const emptyTimerBlob = new RealBlob();
+  // A FileReader event runs even with virtual time paused. Its native dispatch
+  // drains microtasks after each listener without running another browser task.
+  function flushHeldBatch(realm, due, count, targetMs) {
+    return new TimerBatchPromise((resolve) => {
+      const reader = new RealFileReader();
+      for (let i = 0; i < count; i++) {
+        addReaderListener.call(reader, "loadend", (event) => {
+          // The previous timer's microtasks can cancel the next timer or navigate.
+          const timer = readyHeldTimer(targetMs);
+          if (timer?.realm === realm && timer.due === due) {
+            realm.release(timer, targetMs);
+          } else {
+            stopTimerBatch.call(event);
+            resolve(timer !== null);
+          }
+        });
       }
+      addReaderListener.call(reader, "loadend", () => resolve(readyHeldTimer(targetMs) !== null));
+      readTimerBatch.call(reader, emptyTimerBlob);
+    });
+  }
+  const queueTimerCallback = W.queueMicrotask.bind(W);
+  function releaseHeld(timer, targetMs) {
+    const { id, due, period, fn, args } = timer;
+    if (period > 0) {
+      const nextDue = due + period;
+      pendingTimers.set(id, nextDue);
+      if (nextDue <= targetMs) heldTimers.set(id, { ...timer, due: nextDue });
+      else unholdTimer(id);
+    } else {
+      forgetTimer(id);
+    }
+    // Enter the timer's own realm on an empty stack, even when another window
+    // picked it. The flush gives its microtasks a checkpoint before the next timer.
+    queueTimerCallback(() => {
       activity += 1;
-      try { runAt(best.due, best.fn, best.args); } catch (e) {
+      try { runAt(due, fn, args); } catch (e) {
         if (isDetWorker) {
           const ev = new ErrorEvent("error", { error: e, message: String(e && e.message || e), cancelable: true });
           let handled = false;
@@ -1575,8 +1714,7 @@
           failure(e);
         }
       }
-    }
-    if (W.__tearWorkers) for (const wk of W.__tearWorkers) wk.flushHeld(targetMs);
+    });
   }
   if (cfg.macMode) {
     // Gate 3 (macOS BeginFrameControl unsupported): gate rAF, ResizeObserver & IntersectionObserver.
@@ -1694,9 +1832,9 @@
     const origPost = W.scheduler.postTask.bind(W.scheduler);
     let taskSeq = -1000000;
     define(W.scheduler, "postTask", (cb, opts) => {
-      const k = taskSeq--, ms = opts && opts.delay ? clampDelay(opts.delay) : 0, due = curMs() + ms, seq = timerSeq++;
+      const k = taskSeq--, ms = opts && opts.delay ? clampDelay(opts.delay) : 0, due = curMs() + ms, seq = nextTimerSeq();
       const sig = opts && opts.signal && typeof opts.signal.addEventListener === "function" ? opts.signal : null;
-      const cleanup = () => { pendingTimers.delete(k); pendingTimerSeqs.delete(k); heldTimers.delete(k); };
+      const cleanup = () => forgetTimer(k);
       if (ms > 0 && !(sig && sig.aborted)) {
         pendingTimers.set(k, due); pendingTimerSeqs.set(k, seq);
         if (sig) sig.addEventListener("abort", cleanup, { once: true });
@@ -1704,14 +1842,14 @@
       try {
         return origPost(() => {
           if (sig) sig.removeEventListener("abort", cleanup);
-          if (ms > 0 && shouldHold(due)) {
+          if (ms > 0 && shouldHold(due, seq)) {
             return new Promise((res, rej) => {
               const onAbort = () => { cleanup(); rej(sig.reason); };
               if (sig) {
                 if (sig.aborted) { onAbort(); return; }
                 sig.addEventListener("abort", onAbort, { once: true });
               }
-              heldTimers.set(k, {
+              holdTimer({
                 id: k, due, seq,
                 fn: () => {
                   if (sig) sig.removeEventListener("abort", onAbort);
@@ -3017,6 +3155,7 @@
     }
   }
   W.__tear = {
+    ownTimerOrder,
     state(from, fromTimer = 0, fromRaf = 0) {
       let waiting = 0, waitingTimers = 0, waitingRafs = 0;
       for (const [id, h] of conns) if (id >= from && h.waiting && h.waiting()) waiting += 1;
@@ -3062,8 +3201,14 @@
     advanceUnpinFloor,
     curNs() { return curNs().toString(); },
     ceiling() { return { allowedMs, inAct }; },
-    setCeiling(ms, act) { allowedMs = ms; inAct = Boolean(act); },
+    setCeiling(ms, act) {
+      allowedMs = ms; inAct = Boolean(act);
+      if (heldTimers.size > 0) timerOrder();
+      if (W.__tearWorkers) for (const wk of W.__tearWorkers) wk.setCeiling(ms, act);
+    },
     flushHeld,
+    timerNavigationPending,
+    cancelTimerNavigation,
     ownSoonestMs,
     ownSoonestHeldMs,
     async deliver(r) {
