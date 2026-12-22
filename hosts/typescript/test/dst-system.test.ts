@@ -903,6 +903,35 @@ async function expectTestFailure(name: string, run: () => Promise<unknown>): Pro
   throw new Error(`expected the test to fail with "${name}"`);
 }
 
+describe("openSystem() env.advance", () => {
+  const sseSystem = path.join(import.meta.dir, "fixtures/sse.system.ts");
+
+  test("converts fractional ms to ns before rounding, and keeps whole ms exact", async () => {
+    const sys = await openSystem(sseSystem, { seed: 1n });
+    try {
+      const before = sys.nowNs();
+      await sys.advance({ ms: 0.4 });
+      expect(sys.nowNs() - before).toBe(400_000n);
+
+      // Above 2^53 ns, ms * 1e6 would lose precision: whole ms multiply as integers.
+      const afterSubMs = sys.nowNs();
+      await sys.advance({ ms: 9_007_199_254_741 });
+      expect(sys.nowNs() - afterSubMs).toBe(9_007_199_254_741_000_000n);
+    } finally {
+      await sys.close();
+    }
+  });
+
+  test.each([-0.4, -1e-7, Number.NaN, Number.POSITIVE_INFINITY])("refuses %p ms", async (ms) => {
+    const sys = await openSystem(sseSystem, { seed: 1n });
+    try {
+      await expect(sys.advance({ ms })).rejects.toThrow("advance: needs a non-negative duration");
+    } finally {
+      await sys.close();
+    }
+  });
+});
+
 describe("openSystem() integration on examples/two-host-race/chat.system.ts (non-browser)", () => {
   const twoHostSystem = path.join(REPO_ROOT, "examples/two-host-race/chat.system.ts");
 
