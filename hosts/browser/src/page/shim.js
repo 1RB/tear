@@ -2296,7 +2296,7 @@
     const fetchUrl = pin ? pin.real : resolveBlobUrl(absUrl);
     // Serialize worker boots globally on topRoot.__tearBootChain so concurrent module fetches
     // never race Chromium's NetworkService, while yielding the chain immediately if a module's
-    // top-level await suspends on a peer switch openConn() or timer.
+    // top-level await suspends on a peer switch openConn(), timer, or Atomics.waitAsync.
     let releaseChain = null;
     const chainSlot = new Promise((r) => { releaseChain = r; });
     const prevChain = topRoot.__tearBootChain;
@@ -2964,15 +2964,146 @@
   if ("WebTransport" in W) W.WebTransport = blockCtor("WebTransport", (a) => String(a[0] || "webtransport"));
   if ("AudioContext" in W) W.AudioContext = blockTimeCtor("AudioContext", () => "live Web Audio clock");
   if ("webkitAudioContext" in W) W.webkitAudioContext = blockTimeCtor("webkitAudioContext", () => "live Web Audio clock");
+  // Gate 3: V8's waitAsync timeout runs outside CDP virtual time. Keep V8's FIFO waiter list,
+  // which Atomics.notify and Wasm's memory.atomic.notify both use, and time out via tear's timer:
+  // postTask, because Blink clamps nested setTimeouts to 4 ms and doesn't clamp waitAsync.
+  const nativeWaitAsync = W.Atomics.waitAsync, nativeNotify = W.Atomics.notify, atomicsLoad = W.Atomics.load;
+  const postTask = W.scheduler.postTask;
+  const typedArrayProto = Object.getPrototypeOf(W.Int32Array.prototype);
+  const getWaitBuffer = Object.getOwnPropertyDescriptor(typedArrayProto, "buffer").get;
+  const getWaitOffset = Object.getOwnPropertyDescriptor(typedArrayProto, "byteOffset").get;
+  const getWaitType = Object.getOwnPropertyDescriptor(typedArrayProto, Symbol.toStringTag).get;
+  const MAX_WAIT_TIMER_MS = 2147483647;
+  const { waiters, sharedPrototypes } = (topRoot.__tearAtomics ??= { waiters: [], sharedPrototypes: new WeakSet() });
+  // Chromium hides the SAB global outside cross-origin isolation, but Wasm can still allocate one.
+  const sharedProto = W.SharedArrayBuffer?.prototype ??
+    Object.getPrototypeOf(new W.WebAssembly.Memory({ initial: 0, maximum: 0, shared: true }).buffer);
+  sharedPrototypes.add(sharedProto);
+  const sharedSlice = sharedProto.slice;
+  const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf, isExtensible } = W.Object;
+  const apply = W.Reflect.apply, species = W.Symbol.species;
+  // The root can still clone during pagehide after a worker's iframe has been removed.
+  const cloneWaitBuffer = W.crossOriginIsolated ? topRoot.__tearOrigStructuredClone : null;
+  const sharesWaitMemory = (probe, buffer) => {
+    const proto = getPrototypeOf(probe);
+    // Without cloning, only Wasm can give us distinct wrappers. V8 freezes those wrappers
+    // with their native prototype, so an app-defined constructor cannot mask the probe.
+    if (!sharedPrototypes.has(proto) || getOwnPropertyDescriptor(probe, "constructor")) return false;
+    const target = cloneWaitBuffer && isExtensible(probe) ? probe : proto;
+    const saved = getOwnPropertyDescriptor(target, "constructor");
+    defineProperty(target, "constructor", {
+      configurable: saved?.configurable ?? true,
+      value: { [species]: function () { return buffer; } },
+    });
+    try {
+      // slice(0, 0) rejects a species result with the same shared data block. It reads and
+      // writes no bytes, and its only callback here is the species constructor above.
+      apply(sharedSlice, probe, [0, 0]);
+      return false;
+    } catch {
+      return true; // Both buffers are SABs and the result needs zero bytes.
+    } finally {
+      if (saved) defineProperty(target, "constructor", saved);
+      else delete target.constructor;
+    }
+  };
+  const waitersOnCell = (waiter) => {
+    const sameMemory = new Map([[waiter.buffer, true]]);
+    let probe;
+    return waiters.filter((w) => {
+      if (w.at !== waiter.at) return false;
+      if (!sameMemory.has(w.buffer)) {
+        probe ??= cloneWaitBuffer ? cloneWaitBuffer(waiter.buffer) : waiter.buffer;
+        sameMemory.set(w.buffer, sharesWaitMemory(probe, w.buffer));
+      }
+      return sameMemory.get(w.buffer);
+    });
+  };
+  // V8 can't cancel an individual wait. Drain this cell and re-arm the survivors. A genuine
+  // notify may already have dequeued the oldest entries, so match the number still waiting
+  // to the newest entries and leave the older promises alone.
+  const cancelWait = (waiter) => {
+    let cell;
+    try {
+      cell = waitersOnCell(waiter);
+    } catch {
+      // A frozen SAB prototype can prevent the species check on a frozen Wasm wrapper.
+      // Report the escape before notifying anything when we can't establish the queue identity.
+      escapeTime("Atomics.waitAsync", "cannot identify the shared memory's native waiter queue");
+      return false;
+    }
+    const waiting = [];
+    for (let i = cell.length - 1; i >= 0; i--) {
+      if (nativeNotify(waiter.cells, waiter.i, 1) !== 1) break;
+      waiting.push(cell[i]);
+    }
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      if (waiting[i] !== waiter) waiting[i].arm();
+    }
+    return waiting.includes(waiter);
+  };
+  const dropOwnWaits = () => {
+    for (const w of waiters.filter((x) => x.win === W)) {
+      cancelWait(w);
+      w.drop();
+    }
+  };
+  W.addEventListener("pagehide", dropOwnWaits);
+  define(W.Atomics, "waitAsync", function waitAsync(typedArray, index, value, timeout) {
+    let i, ms;
+    // V8 validates and coerces the arguments, in its own order.
+    const result = nativeWaitAsync(typedArray, { valueOf() { return (i = +index); } }, value, {
+      valueOf() { ms = +timeout; return ms <= 0 ? 0 : Infinity; },
+    });
+    if (!result.async) return result;
+    i = Math.trunc(i) || 0;
+    const native = result.value;
+    const at = getWaitOffset.call(typedArray) + i * (getWaitType.call(typedArray) === "Int32Array" ? 4 : 8);
+    result.value = new Promise((resolve) => {
+      const timer = new AbortController();
+      const watch = (p) => {
+        waiter.native = p;
+        p.then(() => {
+          if (waiter.native === p) settle("ok");
+        });
+      };
+      const waiter = {
+        win: W, cells: typedArray, i, at, buffer: getWaitBuffer.call(typedArray), native: null,
+        arm: () => watch(nativeWaitAsync(typedArray, i, atomicsLoad(typedArray, i)).value),
+        drop: () => {
+          waiter.native = null;
+          waiters.splice(waiters.indexOf(waiter), 1);
+          timer.abort();
+          activity += 1;
+        },
+      };
+      const settle = (outcome) => {
+        waiter.drop();
+        resolve(outcome);
+      };
+      waiters.push(waiter);
+      watch(native);
+      activity += 1;
+      const schedule = (left) => {
+        postTask(() => {
+          if (left > MAX_WAIT_TIMER_MS) schedule(left - MAX_WAIT_TIMER_MS);
+          else if (cancelWait(waiter)) settle("timed-out");
+        }, { delay: Math.min(left, MAX_WAIT_TIMER_MS), signal: timer.signal }).catch(() => {}); // aborted by drop()
+      };
+      if (ms < Infinity) schedule(Math.ceil(ms));
+      if (isDetWorker && typeof topRoot.__tearActiveYieldBoot === "function") topRoot.__tearActiveYieldBoot();
+    });
+    if (W.closed) dropOwnWaits(); // a worker still running after self.close()
+    return result;
+  });
   // Real workers can block and these can't. No browser lets a window block, so windows keep the native error.
   if (isDetWorker) {
-    const waitAsync = W.Atomics.waitAsync;
     const refuseWait = blockTimeCtor("Atomics.wait", () => "worker script " + W.__tearWorkerBaseUrl);
     define(W.Atomics, "wait", function wait(typedArray, index, value, timeout) {
       let timeoutMs;
       // Let V8 validate the arguments and coerce the timeout before reading the cell.
       // A zero timeout makes waitAsync answer synchronously without queuing a waiter.
-      const { value: result } = waitAsync(typedArray, index, value, {
+      const { value: result } = nativeWaitAsync(typedArray, index, value, {
         valueOf() { timeoutMs = +timeout; return 0; },
       });
       return result === "not-equal" || timeoutMs <= 0 ? result : refuseWait();

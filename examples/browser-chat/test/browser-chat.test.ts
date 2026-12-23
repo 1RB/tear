@@ -5,6 +5,7 @@
  * planted race is found with `--schedule pct`, shrinks to one switch decision (the event before
  * the POST's response), and replays the same twice; `--record` writes the page's screenshots,
  * which `tear view` summarizes and exports to an H.264 video; and no Chromium outlives a run.
+ * `wait-async.system.ts` runs too: its worker polls the same twice, and its planted bug is found.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -95,8 +96,8 @@ interface Report {
   recording?: { dir: string };
 }
 
-function tear(args: string[]): Report {
-  const r = Bun.spawnSync([TEAR!, "test", "chat.system.ts", ...args, "--json"], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+function tear(args: string[], file = "chat.system.ts"): Report {
+  const r = Bun.spawnSync([TEAR!, "test", file, ...args, "--json"], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   const text = r.stdout.toString();
   try {
     return JSON.parse(text) as Report;
@@ -197,6 +198,22 @@ describe.skipIf(TEAR === null)("the browser chat under the real tear test", () =
       expect(statSync(mp4).size).toBeGreaterThan(1000);
       const probe = Bun.spawnSync(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", mp4], { stdout: "pipe" });
       expect(probe.stdout.toString().trim()).toBe("h264,640,480");
+      expect(await leftovers()).toEqual([]);
+    },
+    300_000,
+  );
+
+  test(
+    "a worker polling with Atomics.waitAsync runs the same twice, and the notify on the wrong cell is found",
+    async () => {
+      const file = "wait-async.system.ts";
+      const fixed = tear(["--fixed", "--runs", "3", "--twice"], file);
+      expect(fixed.status).toBe("pass");
+      expect(fixed.twice?.same).toBe(true);
+      const found = tear(["--plant-bug"], file);
+      expect(found.status).toBe("fail");
+      expect(found.failure!.origin?.operator).toBe("assert:polled");
+      expect(found.failure!.steps[0]!.snapshot).toEqual({ web: ["timed-out +50", "timed-out +100", "timed-out +150", "timed-out +200"] });
       expect(await leftovers()).toEqual([]);
     },
     300_000,
