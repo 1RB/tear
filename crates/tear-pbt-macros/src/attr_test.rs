@@ -4,6 +4,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
 use syn::{
@@ -112,9 +113,14 @@ fn build_attr_defaults_expr(cfg: &TestAttrArgs, fn_name: &syn::Ident) -> TokenSt
     let filter_expr = quote! {
         ::tear_pbt::runner::derive_test_id(::core::module_path!(), ::core::stringify!(#fn_name))
     };
+    // The test id names the failure file and the replay token's identity, and leaves out a raw
+    // identifier's `r#`; the filter keeps it, as libtest names the test.
+    let unraw_name = fn_name.unraw().to_string();
     let test_id = match &cfg.id {
         Some(id_lit) => quote!(::core::option::Option::Some(::std::string::String::from(#id_lit))),
-        None => quote!(::core::option::Option::Some(#filter_expr)),
+        None => quote!(::core::option::Option::Some(
+            ::tear_pbt::runner::derive_test_id(::core::module_path!(), #unraw_name)
+        )),
     };
     let prof = match &cfg.profile {
         Some(p) => quote!(::core::option::Option::Some(::std::string::String::from(#p))),
@@ -410,6 +416,32 @@ mod tests {
                 .to_string();
             assert!(err.contains(expected), "{src}: {err}");
         }
+    }
+
+    #[test]
+    fn a_raw_identifier_keeps_its_r_hash_in_the_filter_but_not_in_the_test_id() {
+        let func: ItemFn = syn::parse_str("fn r#match(x: u8) {}").expect("valid fn");
+        let expanded = expand_test_attr(TokenStream::new(), func)
+            .expect("expands")
+            .to_string();
+        // Each field's expression runs up to the next field.
+        let between = |from: &str, to: &str| {
+            let start = expanded
+                .find(from)
+                .unwrap_or_else(|| panic!("no {from} in: {expanded}"));
+            let len = expanded[start..].find(to).expect("the next field");
+            expanded[start..start + len].to_owned()
+        };
+        // libtest names the test `r#match`, so `cargo test r#match -- --exact` runs it.
+        assert!(
+            between("test_filter :", "package :").contains("stringify ! (r#match)"),
+            "{expanded}"
+        );
+        // The test id names the failure file and the token's identity, as before: `match`.
+        assert!(
+            between("test_id :", "test_filter :").contains("\"match\""),
+            "{expanded}"
+        );
     }
 
     #[test]
