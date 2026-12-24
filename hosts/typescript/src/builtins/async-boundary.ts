@@ -21,7 +21,16 @@ export interface ReadyAsyncOp extends TaskRef {
   run(): Promise<void>;
 }
 
-const bypassStorage = new AsyncLocalStorage<boolean>();
+const tearStores: AsyncLocalStorage<unknown>[] = [];
+
+/** An `AsyncLocalStorage` for tear's own state, which `captureContext()` leaves out. Make one per module, never per instance. */
+export function tearStorage<T>(): AsyncLocalStorage<T> {
+  const store = new AsyncLocalStorage<T>();
+  tearStores.push(store as AsyncLocalStorage<unknown>);
+  return store;
+}
+
+const bypassStorage = tearStorage<boolean>();
 let bypassDepth = 0;
 
 /**
@@ -39,6 +48,28 @@ export function withoutGate<T>(fn: () => T): T {
 
 export function isGateBypassed(): boolean {
   return bypassDepth > 0 || bypassStorage.getStore() === true;
+}
+
+/**
+ * The app's async context, for running a callback later: every `AsyncLocalStorage` store as it is
+ * now, except tear's own (`tearStorage()`). Those stay as they are where the callback runs, so a
+ * timer doesn't take a `withoutGate()` bypass, a `gates.task()` name (part of the labels replay
+ * matches on), a `withSchedule()` scope or a Durable Object's transaction with it.
+ */
+export function captureContext(): <R>(fn: () => R) => R {
+  const inContext = AsyncLocalStorage.snapshot();
+  return <R>(fn: () => R): R => {
+    const current = tearStores.map((store) => store.getStore());
+    return inContext(() => {
+      let run = fn;
+      tearStores.forEach((store, i) => {
+        if (store.getStore() === current[i]) return;
+        const next = run;
+        run = () => store.run(current[i], next);
+      });
+      return run();
+    });
+  };
 }
 
 /**
