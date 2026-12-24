@@ -1050,11 +1050,16 @@ export class JsPlatform<App = unknown, Action = unknown, Snap = unknown> impleme
   }
 
   captureWsServer(server: WsServer): void {
+    if (server.options.verifyClient) throw this.refuseCheck("verifyClient");
     this.wsShimServers.push(server);
   }
 
   releaseWsServer(server: WsServer): void {
     this.wsShimServers = this.wsShimServers.filter((s) => s !== server);
+  }
+
+  refuseCheck(check: string): SystemFailure {
+    return this.escape("ws WebSocketServer", `${this.nodeName()}'s ${check} (not hooked: it would never check a client)`);
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1325,6 +1330,8 @@ export class JsPlatform<App = unknown, Action = unknown, Snap = unknown> impleme
     const req = new Request(httpUrl, { method: "GET", headers, signal: abort.signal });
     const shim = this.wsShimServers.find((w) => w.accepts(new URL(httpUrl)));
     if (shim !== undefined) {
+      const check = shim.ownCheck();
+      if (check !== null) throw this.refuseCheck(check);
       await this.run(() => {
         const { handlers, bind } = wsServerHandlers();
         const ws = new TearServerWebSocket(this.wsPort, m.conn, m.from, undefined, handlers, this.topics, shim.pick(m.protocols, req));
